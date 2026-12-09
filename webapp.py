@@ -13,6 +13,7 @@ from urllib.parse import parse_qsl, quote
 
 from aiohttp import web
 from aiogram import Bot
+from aiogram.exceptions import TelegramRetryAfter
 
 import config
 import db
@@ -201,6 +202,7 @@ async def _build_bootstrap(bot: Bot, user_row, tg_user: dict) -> dict:
                 "total_votes": total_votes,
                 "user_vote": uv["choice"] if uv else None,
                 "user_joined": bool(uj),
+                "can_finish": (b["creator"] == uid or is_adm),
                 "options": [
                     {
                         "idx": o["idx"],
@@ -231,6 +233,7 @@ async def _build_bootstrap(bot: Bot, user_row, tg_user: dict) -> dict:
                 "max_part": c["max_part"],
                 "status": c["status"],
                 "user_joined": bool(uj),
+                "can_finish": (c["creator"] == uid or is_adm),
                 "required_channels": [
                     {
                         "title": ch["title"],
@@ -283,6 +286,8 @@ async def _build_bootstrap(bot: Bot, user_row, tg_user: dict) -> dict:
             "SELECT w.*, u.full_name, u.username FROM withdrawals w "
             "LEFT JOIN users u ON u.id=w.user_id WHERE w.status='pending' ORDER BY w.id LIMIT 15"
         )
+        ch_rows = await db.fetchall("SELECT * FROM channels ORDER BY id")
+        adm_rows = await db.fetchall("SELECT user_id FROM admins ORDER BY user_id")
         admin_data = {
             "stats": {
                 "users": (await db.fetchone("SELECT COUNT(*) c FROM users"))["c"],
@@ -305,6 +310,9 @@ async def _build_bootstrap(bot: Bot, user_row, tg_user: dict) -> dict:
                 }
                 for w in pend_rows
             ],
+            "channels": [_channel_dict(c) | {"id": c["id"]} for c in ch_rows],
+            "primary_admins": list(config.ADMIN_IDS),
+            "db_admins": [r["user_id"] for r in adm_rows],
         }
 
     return {
@@ -578,6 +586,251 @@ def register_routes(app: web.Application, bot: Bot):
                 await db.set_setting(key, val)
         return web.json_response({"ok": True})
 
+    async def api_battle_create(request: web.Request) -> web.Response:
+        user_row, _ = await _auth(request)
+        body = await request.json()
+        raw_ch = str(body.get("channel", "")).strip()
+        if not raw_ch:
+            return web.json_response({"ok": False, "error": "Kanal @username kiriting."}, status=400)
+        chat, err = await contests.validate_channel(bot, user_row["id"], raw_ch)
+        if err:
+            return web.json_response({"ok": False, "error": err}, status=400)
+
+        raw_title = str(body.get("title", "")).strip()
+        title = h.esc(raw_title) if raw_title else h.esc(f"{(chat.title or 'OVOZ BATTLE').upper()} !")
+        raw_body = str(body.get("body", "")).strip()
+        post_body = h.esc(raw_body) if raw_body else None
+        raw_names = str(body.get("names", "")).strip()
+        names = contests.parse_names(raw_names) if raw_names else []
+        try:
+            max_part = int(body.get("max_part", 50))
+            hours = int(body.get("hours", int(await db.get_setting("battle_hours") or 24)))
+        except (TypeError, ValueError):
+            return web.json_response({"ok": False, "error": "Son qiymatlari noto'g'ri."}, status=400)
+
+        min_mp = max(2, len(names))
+        if not min_mp <= max_part <= contests.MAX_OPTIONS:
+            return web.json_response(
+                {"ok": False, "error": f"Maksimal ishtirokchilar {min_mp} dan {contests.MAX_OPTIONS} gacha bo'lishi kerak."},
+                status=400,
+            )
+        if not 1 <= hours <= 720:
+            return web.json_response({"ok": False, "error": "Davomiyligi 1 dan 720 soatgacha bo'lishi kerak."}, status=400)
+
+        try:
+            bid = await contests.post_battle(bot, chat.id, title, names, hours, max_part, user_row["id"], post_body)
+        except Exception as e:
+            return web.json_response({"ok": False, "error": f"Kanalga yuborib bo'lmadi: {e}"}, status=400)
+        return web.json_response({"ok": True, "battle_id": bid})
+
+    async def api_battle_finish(request: web.Request) -> web.Response:
+        user_row, _ = await _auth(request)
+        bid = int(request.match_info["bid"])
+        b = await db.fetchone("SELECT * FROM battles WHERE id=?", (bid,))
+        if not b or (user_row["id"] != b["creator"] and not await h.is_admin(user_row["id"])):
+            return web.json_response({"ok": False, "error": "Ruxsat yo'q."}, status=403)
+        if b["status"] != "active":
+            return web.json_response({"ok": False, "error": "Batl allaqachon yakunlangan."}, status=400)
+        await contests.finish_battle(bot, b)
+        return web.json_response({"ok": True})
+
+    async def api_contest_create(request: web.Request) -> web.Response:
+        user_row, _ = await _auth(request)
+        body = await request.json()
+        raw_ch = str(body.get("channel", "")).strip()
+        title = str(body.get("title", "")).strip()
+        prize = str(body.get("prize", "")).strip()
+        if not raw_ch or not title or not prize:
+            return web.json_response({"ok": False, "error": "Kanal, nomi va sovrinni kiriting."}, status=400)
+        chat, err = await contests.validate_channel(bot, user_row["id"], raw_ch)
+        if err:
+            return web.json_response({"ok": False, "error": err}, status=400)
+
+        extra, errs = [], []
+        raw_extra = str(body.get("extra", "")).strip()
+        if raw_extra and raw_extra != "0":
+            for raw in re.split(r"[\s,]+", raw_extra):
+                if not raw:
+                    continue
+                try:
+                    ec = await bot.get_chat(contests.parse_chat(raw))
+                    bm = await bot.get_chat_member(ec.id, bot.id)
+                    if bm.status not in ("administrator", "creator") or not ec.username:
+                        raise ValueError
+                    extra.append({"id": ec.id, "title": ec.title, "username": ec.username})
+                except Exception:
+                    errs.append(raw)
+        if errs:
+            return web.json_response(
+                {"ok": False, "error": "Qo'shimcha kanallar topilmadi yoki bot admin emas: " + ", ".join(errs)},
+                status=400,
+            )
+
+        try:
+            max_part = int(body.get("max_part", 100))
+            winners = int(body.get("winners", 1))
+        except (TypeError, ValueError):
+            return web.json_response({"ok": False, "error": "Son qiymatlari noto'g'ri."}, status=400)
+        if not 2 <= max_part <= 100000:
+            return web.json_response({"ok": False, "error": "Maksimal ishtirokchilar 2 dan 100000 gacha bo'lishi kerak."}, status=400)
+        if not 1 <= winners <= min(50, max_part):
+            return web.json_response({"ok": False, "error": f"G'oliblar soni 1 dan {min(50, max_part)} gacha bo'lishi kerak."}, status=400)
+
+        cid = await db.execute(
+            "INSERT INTO contests(chat_id,title,prize,winners,ends_at,creator,max_part,req) VALUES(?,?,?,?,?,?,?,?)",
+            (chat.id, title, prize, winners, 0, user_row["id"], max_part, json.dumps(extra)),
+        )
+        c = await db.fetchone("SELECT * FROM contests WHERE id=?", (cid,))
+        try:
+            msg = await bot.send_message(chat.id, await contests.contest_text(c), reply_markup=contests.contest_kb(c))
+        except Exception as e:
+            await db.execute("DELETE FROM contests WHERE id=?", (cid,))
+            return web.json_response({"ok": False, "error": f"Kanalga yuborib bo'lmadi: {e}"}, status=400)
+        await db.execute("UPDATE contests SET message_id=? WHERE id=?", (msg.message_id, cid))
+        return web.json_response({"ok": True, "contest_id": cid})
+
+    async def api_contest_finish(request: web.Request) -> web.Response:
+        user_row, _ = await _auth(request)
+        cid = int(request.match_info["cid"])
+        c = await db.fetchone("SELECT * FROM contests WHERE id=?", (cid,))
+        if not c or (user_row["id"] != c["creator"] and not await h.is_admin(user_row["id"])):
+            return web.json_response({"ok": False, "error": "Ruxsat yo'q."}, status=403)
+        if c["status"] != "active":
+            return web.json_response({"ok": False, "error": "Konkurs allaqachon yakunlangan."}, status=400)
+        await contests.finish_contest(bot, c)
+        return web.json_response({"ok": True})
+
+    async def _require_admin(request: web.Request):
+        user_row, _ = await _auth(request)
+        if not await h.is_admin(user_row["id"]):
+            raise web.HTTPForbidden(text=json.dumps({"ok": False, "error": "Ruxsat yo'q"}), content_type="application/json")
+        return user_row
+
+    async def api_admin_broadcast(request: web.Request) -> web.Response:
+        admin_row = await _require_admin(request)
+        body = await request.json()
+        text = str(body.get("text", "")).strip()
+        if not text:
+            return web.json_response({"ok": False, "error": "Xabar matnini kiriting."}, status=400)
+        users = [r["id"] for r in await db.fetchall("SELECT id FROM users WHERE banned=0")]
+        safe_text = h.esc(text)
+
+        async def run():
+            ok = bad = 0
+            for uid in users:
+                try:
+                    await bot.send_message(uid, safe_text)
+                    ok += 1
+                except TelegramRetryAfter as e:
+                    await asyncio.sleep(e.retry_after)
+                    try:
+                        await bot.send_message(uid, safe_text)
+                        ok += 1
+                    except Exception:
+                        bad += 1
+                except Exception:
+                    bad += 1
+                await asyncio.sleep(0.05)
+            try:
+                await bot.send_message(admin_row["id"], f"📢 <b>Web Ilova xabari yakunlandi</b>\n\n✅ Yuborildi: {ok}\n❌ Yetmadi: {bad}")
+            except Exception:
+                pass
+
+        asyncio.create_task(run())
+        return web.json_response({"ok": True, "total": len(users)})
+
+    async def api_admin_channel_add(request: web.Request) -> web.Response:
+        await _require_admin(request)
+        body = await request.json()
+        raw = str(body.get("channel", "")).strip()
+        if not raw:
+            return web.json_response({"ok": False, "error": "Kanal @username yoki ID kiriting."}, status=400)
+        try:
+            chat = await bot.get_chat(contests.parse_chat(raw))
+        except Exception:
+            return web.json_response({"ok": False, "error": "Kanal topilmadi (bot kanalda admin bo'lishi kerak)."}, status=400)
+        link = f"https://t.me/{chat.username}" if chat.username else None
+        if not link:
+            try:
+                link = await bot.export_chat_invite_link(chat.id)
+            except Exception:
+                link = None
+        await db.execute(
+            "INSERT INTO channels(chat_id,title,username,link) VALUES(?,?,?,?) "
+            "ON CONFLICT(chat_id) DO UPDATE SET title=excluded.title, username=excluded.username, link=excluded.link",
+            (chat.id, chat.title, chat.username, link),
+        )
+        h.invalidate_channels()
+        return web.json_response({"ok": True, "title": chat.title})
+
+    async def api_admin_channel_del(request: web.Request) -> web.Response:
+        await _require_admin(request)
+        chid = int(request.match_info["chid"])
+        await db.execute("DELETE FROM channels WHERE id=?", (chid,))
+        h.invalidate_channels()
+        return web.json_response({"ok": True})
+
+    async def api_admin_admin_add(request: web.Request) -> web.Response:
+        await _require_admin(request)
+        body = await request.json()
+        raw = str(body.get("user_id", "")).strip()
+        if not raw.isdigit():
+            return web.json_response({"ok": False, "error": "Faqat Telegram ID raqam kiriting."}, status=400)
+        await db.execute("INSERT INTO admins(user_id) VALUES(?) ON CONFLICT(user_id) DO NOTHING", (int(raw),))
+        h.invalidate_admins()
+        return web.json_response({"ok": True})
+
+    async def api_admin_admin_del(request: web.Request) -> web.Response:
+        await _require_admin(request)
+        uid = int(request.match_info["uid"])
+        await db.execute("DELETE FROM admins WHERE user_id=?", (uid,))
+        h.invalidate_admins()
+        return web.json_response({"ok": True})
+
+    async def api_admin_pay_channel(request: web.Request) -> web.Response:
+        await _require_admin(request)
+        body = await request.json()
+        raw = str(body.get("channel", "")).strip()
+        val = "@" + raw.replace("https://t.me/", "").lstrip("@") if raw else ""
+        await db.set_setting("pay_channel", val)
+        return web.json_response({"ok": True, "pay_channel": val})
+
+    async def api_admin_boost(request: web.Request) -> web.Response:
+        await _require_admin(request)
+        body = await request.json()
+        try:
+            uid = int(body.get("user_id"))
+            val = int(body.get("stars", 0))
+            days = int(body.get("days", 0))
+        except (TypeError, ValueError):
+            return web.json_response({"ok": False, "error": "ID, Stars va Kun raqam bo'lishi kerak."}, status=400)
+        if not await db.get_user(uid):
+            return web.json_response({"ok": False, "error": "Bunday foydalanuvchi bazada yo'q."}, status=404)
+        until = int(time.time() + days * 86400) if days > 0 else 0
+        await db.execute("UPDATE users SET boost_value=?, boost_until=? WHERE id=?", (val if days > 0 else 0, until, uid))
+        if days > 0:
+            try:
+                await bot.send_message(uid, f"⚡ <b>Sizga Boost berildi!</b>\n\n{days} kun davomida har bir taklif uchun ⭐ <b>{val} Stars</b>.")
+            except Exception:
+                pass
+        return web.json_response({"ok": True})
+
+    async def api_admin_ban(request: web.Request) -> web.Response:
+        admin_row = await _require_admin(request)
+        body = await request.json()
+        raw = str(body.get("user_id", "")).strip()
+        if not raw.isdigit():
+            return web.json_response({"ok": False, "error": "ID raqam kiriting."}, status=400)
+        uid = int(raw)
+        if uid == admin_row["id"]:
+            return web.json_response({"ok": False, "error": "O'zingizni bloklay olmaysiz."}, status=400)
+        u = await db.get_user(uid)
+        if not u:
+            return web.json_response({"ok": False, "error": "Bunday foydalanuvchi bazada yo'q."}, status=404)
+        nv = 0 if u["banned"] else 1
+        await db.execute("UPDATE users SET banned=? WHERE id=?", (nv, u["id"]))
+        return web.json_response({"ok": True, "banned": bool(nv)})
+
     app.router.add_get("/webapp", index)
     app.router.add_get("/webapp/", index)
     app.router.add_get("/webapp/static/{name}", static_file)
@@ -586,8 +839,20 @@ def register_routes(app: web.Application, bot: Bot):
     app.router.add_get("/api/bootstrap", api_bootstrap)
     app.router.add_post("/api/check-sub", api_check_sub)
     app.router.add_post("/api/withdraw", api_withdraw)
+    app.router.add_post("/api/battles", api_battle_create)
     app.router.add_post("/api/battles/{bid}/vote", api_battle_vote)
     app.router.add_post("/api/battles/{bid}/join", api_battle_join)
+    app.router.add_post("/api/battles/{bid}/finish", api_battle_finish)
+    app.router.add_post("/api/contests", api_contest_create)
     app.router.add_post("/api/contests/{cid}/join", api_contest_join)
+    app.router.add_post("/api/contests/{cid}/finish", api_contest_finish)
     app.router.add_post("/api/admin/withdraw/{wid}", api_admin_withdraw)
     app.router.add_post("/api/admin/settings", api_admin_settings)
+    app.router.add_post("/api/admin/broadcast", api_admin_broadcast)
+    app.router.add_post("/api/admin/channels", api_admin_channel_add)
+    app.router.add_post("/api/admin/channels/{chid}/delete", api_admin_channel_del)
+    app.router.add_post("/api/admin/admins", api_admin_admin_add)
+    app.router.add_post("/api/admin/admins/{uid}/delete", api_admin_admin_del)
+    app.router.add_post("/api/admin/pay-channel", api_admin_pay_channel)
+    app.router.add_post("/api/admin/boost", api_admin_boost)
+    app.router.add_post("/api/admin/ban", api_admin_ban)

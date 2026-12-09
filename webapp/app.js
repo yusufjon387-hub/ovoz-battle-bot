@@ -14,6 +14,8 @@
     battleFilter: 'active',
     contestFilter: 'active',
     exploreTab: 'rating',
+    showBattleForm: false,
+    showContestForm: false,
     data: null,
     emojiJsonCache: new Map(),
     rndResult: null,
@@ -271,7 +273,27 @@
 
   function renderBattles() {
     const items = (state.data.battles || []).filter((b) => b.status === state.battleFilter);
+    const defHours = (state.data.settings && state.data.settings.battle_hours) || 24;
     return `
+      <div class="btn-row" style="margin-bottom:10px">
+        <button id="toggle-bform-btn" class="btn btn-primary btn-sm">${pe('⚔️')} ${state.showBattleForm ? 'Yopish' : 'Yangi Batl yaratish'}</button>
+        <button id="ovoz-guide-btn" class="btn btn-ghost btn-sm">${pe('🎙')} #ovozbatl info</button>
+      </div>
+      ${state.showBattleForm ? `
+        <div class="card glass stack">
+          <div class="section-head" style="margin:0"><h3 class="section-title">${pe('⚔️')} Yangi Ovoz Batl</h3></div>
+          <div class="hero-sub">Bot kanalingizda admin bo'lishi shart.</div>
+          <div><div class="field-lbl">Kanal @username yoki ID *</div><input id="bf-ch" class="input" placeholder="@mening_kanalim" /></div>
+          <div><div class="field-lbl">Batl sarlavhasi (ixtiyoriy)</div><input id="bf-title" class="input" placeholder="XAYRULLAYEV CMBK !" /></div>
+          <div><div class="field-lbl">Post matni (ixtiyoriy, {soni} ishlaydi)</div><textarea id="bf-body" class="textarea" rows="2" placeholder="Standart matn uchun bo'sh qoldiring"></textarea></div>
+          <div><div class="field-lbl">Oldindan ishtirokchilar (ixtiyoriy, yangi qator/vergul)</div><textarea id="bf-names" class="textarea" rows="2" placeholder="@ali&#10;@vali"></textarea></div>
+          <div class="input-grid-2">
+            <div><div class="field-lbl">Maks. ishtirokchi (2-90)</div><input id="bf-max" class="input" type="number" value="50" min="2" max="90" /></div>
+            <div><div class="field-lbl">Davomiyligi (soat)</div><input id="bf-hrs" class="input" type="number" value="${defHours}" min="1" max="720" /></div>
+          </div>
+          <button id="bf-submit-btn" class="btn btn-success btn-sm">${pe('🚀')} Kanalga joylash</button>
+        </div>
+      ` : ''}
       <div class="segmented">
         <button class="seg-btn ${state.battleFilter === 'active' ? 'active' : ''}" data-bfilter="active">${pe('🔥')} Faol</button>
         <button class="seg-btn ${state.battleFilter === 'done' ? 'active' : ''}" data-bfilter="done">${pe('🏁')} Yakunlangan</button>
@@ -306,12 +328,15 @@
               `;
             }).join('') : `<div class="empty-box">Hali ishtirokchilar yo'q — birinchi bo'lib qo'shiling!</div>`}
           </div>
+          ${b.status === 'active' && b.can_finish
+            ? `<button class="btn btn-danger btn-sm divider-gap" data-bfinish="${b.id}">${pe('🏁')} Batlni yakunlash</button>`
+            : ''}
         </div>
       `).join('') : `
         <div class="card glass empty-box">
           ${pe('🎙', 'pe-lg')}<br/><br/>
           Hozircha ${state.battleFilter === 'active' ? 'faol' : 'yakunlangan'} batllar yo'q.<br/>
-          Botdagi <b>«🎉 Konkurs yaratish»</b> orqali yangi batl boshlashingiz mumkin.
+          Yuqoridagi <b>«Yangi Batl yaratish»</b> tugmasi orqali boshlang.
         </div>
       `}
     `;
@@ -320,6 +345,22 @@
   function renderContests() {
     const items = (state.data.contests || []).filter((c) => c.status === state.contestFilter);
     return `
+      <button id="toggle-cform-btn" class="btn btn-success btn-sm" style="margin-bottom:10px">${pe('🎉')} ${state.showContestForm ? 'Yopish' : 'Yangi Konkurs yaratish'}</button>
+      ${state.showContestForm ? `
+        <div class="card glass stack">
+          <div class="section-head" style="margin:0"><h3 class="section-title">${pe('🎉')} Yangi Konkurs</h3></div>
+          <div class="hero-sub">Bot kanalingizda admin bo'lishi shart.</div>
+          <div><div class="field-lbl">Kanal @username *</div><input id="cf-ch" class="input" placeholder="@mening_kanalim" /></div>
+          <div><div class="field-lbl">Konkurs nomi *</div><input id="cf-title" class="input" placeholder="TOP 1 GIFT" /></div>
+          <div><div class="field-lbl">Sovrin *</div><input id="cf-prize" class="input" placeholder="Telegram Premium / Stars" /></div>
+          <div><div class="field-lbl">Qo'shimcha majburiy kanallar (ixtiyoriy, bo'sh joy bilan)</div><input id="cf-extra" class="input" placeholder="@kanal2 @kanal3" /></div>
+          <div class="input-grid-2">
+            <div><div class="field-lbl">Maks. ishtirokchi</div><input id="cf-max" class="input" type="number" value="100" min="2" max="100000" /></div>
+            <div><div class="field-lbl">G'oliblar soni</div><input id="cf-win" class="input" type="number" value="1" min="1" max="50" /></div>
+          </div>
+          <button id="cf-submit-btn" class="btn btn-success btn-sm">${pe('🚀')} Konkursni joylash</button>
+        </div>
+      ` : ''}
       <div class="segmented">
         <button class="seg-btn ${state.contestFilter === 'active' ? 'active' : ''}" data-cfilter="active">${pe('🎉')} Faol</button>
         <button class="seg-btn ${state.contestFilter === 'done' ? 'active' : ''}" data-cfilter="done">${pe('🏁')} Yakunlangan</button>
@@ -351,6 +392,9 @@
               ? (c.user_joined
                 ? `<button class="btn btn-ghost btn-sm" disabled>${pe('✅')} Siz qatnashyapsiz</button>`
                 : `<button class="btn btn-success btn-sm" data-cjoin="${c.id}">${pe('✅')} Ishtirok etish</button>`)
+              : ''}
+            ${c.status === 'active' && c.can_finish
+              ? `<button class="btn btn-danger btn-sm divider-gap" data-cfinish="${c.id}">${pe('🏁')} Hozir yakunlash</button>`
               : ''}
           </div>
         `;
@@ -479,14 +523,81 @@
         `).join('') : `<div class="empty-box">Kutilayotgan so'rovlar yo'q.</div>`}
       </div>
 
-      <div class="card glass">
-        <div class="section-head"><h3 class="section-title">${pe('⚙️')} Tezkor sozlamalar</h3></div>
+      <div class="card glass stack">
+        <div class="section-head" style="margin:0"><h3 class="section-title">${pe('📢')} Xabar yuborish (Broadcast)</h3></div>
+        <textarea id="adm-bc-text" class="textarea" rows="3" placeholder="Barcha foydalanuvchilarga yuboriladigan xabar..."></textarea>
+        <button id="adm-bc-btn" class="btn btn-success btn-sm">${pe('📢')} Hammaga yuborish</button>
+      </div>
+
+      <div class="card glass stack">
+        <div class="section-head" style="margin:0"><h3 class="section-title">${pe('📡')} Majburiy kanallar</h3></div>
+        ${(adm.channels || []).length ? `<div class="rank-list">${adm.channels.map((c) => `
+          <div class="rank-row">
+            <div style="min-width:0">
+              <div class="rank-name">${esc(c.title)}</div>
+              <div class="rank-sub">${c.username ? '@' + esc(c.username) : c.chat_id}</div>
+            </div>
+            <button class="chip-del" data-adm-chdel="${c.id}">O'chirish</button>
+          </div>
+        `).join('')}</div>` : `<div class="hero-sub">Hozircha majburiy kanal yo'q.</div>`}
+        <div style="display:flex;gap:8px">
+          <input id="adm-ch-in" class="input" placeholder="@kanal yoki ID" />
+          <button id="adm-ch-add" class="btn btn-primary btn-sm" style="width:auto;white-space:nowrap">${pe('➕')} Qo'shish</button>
+        </div>
+      </div>
+
+      <div class="card glass stack">
+        <div class="section-head" style="margin:0"><h3 class="section-title">${pe('👮')} Adminlar</h3></div>
+        <div class="rank-list">
+          ${(adm.primary_admins || []).map((id) => `
+            <div class="rank-row">
+              <div class="rank-name"><code>${id}</code></div>
+              <span class="badge badge-primary">Asosiy</span>
+            </div>
+          `).join('')}
+          ${(adm.db_admins || []).map((id) => `
+            <div class="rank-row">
+              <div class="rank-name"><code>${id}</code></div>
+              <button class="chip-del" data-adm-addel="${id}">O'chirish</button>
+            </div>
+          `).join('')}
+        </div>
+        <div style="display:flex;gap:8px">
+          <input id="adm-adm-in" class="input" type="number" placeholder="Admin Telegram ID" />
+          <button id="adm-adm-add" class="btn btn-primary btn-sm" style="width:auto;white-space:nowrap">${pe('➕')} Qo'shish</button>
+        </div>
+      </div>
+
+      <div class="card glass stack">
+        <div class="section-head" style="margin:0"><h3 class="section-title">${pe('💳')} To'lov kanali &amp; ${pe('⚙️')} Sozlamalar</h3></div>
+        <div style="display:flex;gap:8px">
+          <input id="adm-pay-in" class="input" value="${esc(st.pay_channel || '')}" placeholder="@tolov_kanali" />
+          <button id="adm-pay-btn" class="btn btn-gold btn-sm" style="width:auto;white-space:nowrap">Saqlash</button>
+        </div>
         <div class="input-grid-3">
-          <div><div class="rank-sub" style="margin-bottom:4px">Taklif ⭐</div><input id="set-ref" class="input" type="number" value="${st.ref_reward}" /></div>
-          <div><div class="rank-sub" style="margin-bottom:4px">Min yechish</div><input id="set-min" class="input" type="number" value="${st.min_withdraw}" /></div>
-          <div><div class="rank-sub" style="margin-bottom:4px">Batl (soat)</div><input id="set-hrs" class="input" type="number" value="${st.battle_hours}" /></div>
+          <div><div class="field-lbl">Taklif ⭐</div><input id="set-ref" class="input" type="number" value="${st.ref_reward}" /></div>
+          <div><div class="field-lbl">Min yechish</div><input id="set-min" class="input" type="number" value="${st.min_withdraw}" /></div>
+          <div><div class="field-lbl">Batl (soat)</div><input id="set-hrs" class="input" type="number" value="${st.battle_hours}" /></div>
         </div>
         <button id="save-set-btn" class="btn btn-primary btn-sm">${pe('✅')} Sozlamalarni saqlash</button>
+      </div>
+
+      <div class="card glass stack">
+        <div class="section-head" style="margin:0"><h3 class="section-title">${pe('⚡')} Boost berish</h3></div>
+        <div class="input-grid-3">
+          <input id="adm-boost-uid" class="input" type="number" placeholder="User ID" />
+          <input id="adm-boost-val" class="input" type="number" placeholder="Stars" />
+          <input id="adm-boost-days" class="input" type="number" placeholder="Kun (0=off)" />
+        </div>
+        <button id="adm-boost-btn" class="btn btn-gold btn-sm">${pe('⚡')} Boost yangilash</button>
+      </div>
+
+      <div class="card glass stack">
+        <div class="section-head" style="margin:0"><h3 class="section-title">${pe('🚫')} Ban / Unban</h3></div>
+        <div style="display:flex;gap:8px">
+          <input id="adm-ban-uid" class="input" type="number" placeholder="Foydalanuvchi ID" />
+          <button id="adm-ban-btn" class="btn btn-danger btn-sm" style="width:auto;white-space:nowrap">${pe('🚫')} Ban / Unban</button>
+        </div>
       </div>
     `;
   }
@@ -724,6 +835,257 @@
           haptic('success');
           showToast('✅ Sozlamalar saqlandi');
           await reload();
+        } catch (e) {
+          haptic('error');
+          showToast(e.message);
+        }
+      });
+    }
+
+    const togBForm = $('toggle-bform-btn');
+    if (togBForm) {
+      togBForm.addEventListener('click', () => {
+        haptic('light');
+        state.showBattleForm = !state.showBattleForm;
+        renderView();
+      });
+    }
+
+    const ovozGuide = $('ovoz-guide-btn');
+    if (ovozGuide) {
+      ovozGuide.addEventListener('click', () => {
+        haptic('light');
+        showToast('Kanalda #ovozbatl Sarlavha deb yozing (bot admin bo\'lishi shart)');
+      });
+    }
+
+    const bfSubmit = $('bf-submit-btn');
+    if (bfSubmit) {
+      bfSubmit.addEventListener('click', async () => {
+        haptic('medium');
+        bfSubmit.disabled = true;
+        try {
+          await api('/api/battles', {
+            method: 'POST',
+            body: {
+              channel: $('bf-ch').value,
+              title: $('bf-title').value,
+              body: $('bf-body').value,
+              names: $('bf-names').value,
+              max_part: Number($('bf-max').value),
+              hours: Number($('bf-hrs').value),
+            },
+          });
+          haptic('success');
+          state.showBattleForm = false;
+          showToast('✅ Batl kanalga joylandi!');
+          await reload();
+        } catch (e) {
+          haptic('error');
+          showToast(e.message);
+          bfSubmit.disabled = false;
+        }
+      });
+    }
+
+    root.querySelectorAll('[data-bfinish]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        haptic('medium');
+        btn.disabled = true;
+        try {
+          await api(`/api/battles/${btn.getAttribute('data-bfinish')}/finish`, { method: 'POST' });
+          haptic('success');
+          showToast('🏁 Batl yakunlandi!');
+          await reload();
+        } catch (e) {
+          haptic('error');
+          showToast(e.message);
+          btn.disabled = false;
+        }
+      });
+    });
+
+    const togCForm = $('toggle-cform-btn');
+    if (togCForm) {
+      togCForm.addEventListener('click', () => {
+        haptic('light');
+        state.showContestForm = !state.showContestForm;
+        renderView();
+      });
+    }
+
+    const cfSubmit = $('cf-submit-btn');
+    if (cfSubmit) {
+      cfSubmit.addEventListener('click', async () => {
+        haptic('medium');
+        cfSubmit.disabled = true;
+        try {
+          await api('/api/contests', {
+            method: 'POST',
+            body: {
+              channel: $('cf-ch').value,
+              title: $('cf-title').value,
+              prize: $('cf-prize').value,
+              extra: $('cf-extra').value,
+              max_part: Number($('cf-max').value),
+              winners: Number($('cf-win').value),
+            },
+          });
+          haptic('success');
+          state.showContestForm = false;
+          showToast('✅ Konkurs kanalga joylandi!');
+          await reload();
+        } catch (e) {
+          haptic('error');
+          showToast(e.message);
+          cfSubmit.disabled = false;
+        }
+      });
+    }
+
+    root.querySelectorAll('[data-cfinish]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        haptic('medium');
+        btn.disabled = true;
+        try {
+          await api(`/api/contests/${btn.getAttribute('data-cfinish')}/finish`, { method: 'POST' });
+          haptic('success');
+          showToast('🏁 Konkurs yakunlandi!');
+          await reload();
+        } catch (e) {
+          haptic('error');
+          showToast(e.message);
+          btn.disabled = false;
+        }
+      });
+    });
+
+    const bcBtn = $('adm-bc-btn');
+    if (bcBtn) {
+      bcBtn.addEventListener('click', async () => {
+        haptic('medium');
+        bcBtn.disabled = true;
+        try {
+          const r = await api('/api/admin/broadcast', {
+            method: 'POST',
+            body: { text: $('adm-bc-text').value },
+          });
+          haptic('success');
+          $('adm-bc-text').value = '';
+          showToast(`📢 Yuborish boshlandi (${r.total} ta foydalanuvchi)`);
+        } catch (e) {
+          haptic('error');
+          showToast(e.message);
+        } finally {
+          bcBtn.disabled = false;
+        }
+      });
+    }
+
+    const chAdd = $('adm-ch-add');
+    if (chAdd) {
+      chAdd.addEventListener('click', async () => {
+        haptic('medium');
+        try {
+          await api('/api/admin/channels', { method: 'POST', body: { channel: $('adm-ch-in').value } });
+          haptic('success');
+          showToast('✅ Majburiy kanal qo\'shildi');
+          await reload();
+        } catch (e) {
+          haptic('error');
+          showToast(e.message);
+        }
+      });
+    }
+
+    root.querySelectorAll('[data-adm-chdel]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        haptic('medium');
+        try {
+          await api(`/api/admin/channels/${btn.getAttribute('data-adm-chdel')}/delete`, { method: 'POST' });
+          showToast('🗑 Kanal o\'chirildi');
+          await reload();
+        } catch (e) {
+          showToast(e.message);
+        }
+      });
+    });
+
+    const admAdd = $('adm-adm-add');
+    if (admAdd) {
+      admAdd.addEventListener('click', async () => {
+        haptic('medium');
+        try {
+          await api('/api/admin/admins', { method: 'POST', body: { user_id: $('adm-adm-in').value } });
+          haptic('success');
+          showToast('✅ Admin qo\'shildi');
+          await reload();
+        } catch (e) {
+          haptic('error');
+          showToast(e.message);
+        }
+      });
+    }
+
+    root.querySelectorAll('[data-adm-addel]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        haptic('medium');
+        try {
+          await api(`/api/admin/admins/${btn.getAttribute('data-adm-addel')}/delete`, { method: 'POST' });
+          showToast('🗑 Admin o\'chirildi');
+          await reload();
+        } catch (e) {
+          showToast(e.message);
+        }
+      });
+    });
+
+    const paySave = $('adm-pay-btn');
+    if (paySave) {
+      paySave.addEventListener('click', async () => {
+        haptic('medium');
+        try {
+          await api('/api/admin/pay-channel', { method: 'POST', body: { channel: $('adm-pay-in').value } });
+          haptic('success');
+          showToast('✅ To\'lov kanali yangilandi');
+          await reload();
+        } catch (e) {
+          haptic('error');
+          showToast(e.message);
+        }
+      });
+    }
+
+    const boostBtn = $('adm-boost-btn');
+    if (boostBtn) {
+      boostBtn.addEventListener('click', async () => {
+        haptic('medium');
+        try {
+          await api('/api/admin/boost', {
+            method: 'POST',
+            body: {
+              user_id: Number($('adm-boost-uid').value),
+              stars: Number($('adm-boost-val').value || 0),
+              days: Number($('adm-boost-days').value || 0),
+            },
+          });
+          haptic('success');
+          showToast('⚡ Boost yangilandi');
+        } catch (e) {
+          haptic('error');
+          showToast(e.message);
+        }
+      });
+    }
+
+    const banBtn = $('adm-ban-btn');
+    if (banBtn) {
+      banBtn.addEventListener('click', async () => {
+        haptic('medium');
+        try {
+          const r = await api('/api/admin/ban', { method: 'POST', body: { user_id: $('adm-ban-uid').value } });
+          haptic('success');
+          showToast(r.banned ? '🚫 Foydalanuvchi bloklandi' : '✅ Blokdan chiqarildi');
         } catch (e) {
           haptic('error');
           showToast(e.message);
