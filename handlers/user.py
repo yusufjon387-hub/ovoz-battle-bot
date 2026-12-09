@@ -9,6 +9,7 @@ from aiogram.types import Message, CallbackQuery
 
 import db
 import kb
+import config
 import helpers as h
 from handlers import contests
 
@@ -20,6 +21,7 @@ WELCOME = (
     "• Do'stlaringizni taklif qilib ⭐ <b>Telegram Stars</b> yig'ishingiz va yechib olishingiz;\n"
     "• O'zingizning kanalingiz uchun <b>Konkurslar</b> yaratishingiz;\n"
     "• 🎙 <b>Ovoz Battle</b> musobaqalarini o'tkazishingiz mumkin!\n\n"
+    "🚀 Zamonaviy <b>Web Ilova</b> (Mini App) ham mavjud — menyudagi <b>«Web Ilova»</b> tugmasini bosing!\n\n"
     "👇 Quyidagi menyudan foydalaning:"
 )
 LINE = "━━━━━━━━━━━━━━━━━━"
@@ -36,6 +38,17 @@ async def start(m: Message, state: FSMContext, command: CommandObject, bot: Bot)
     if mt:
         return await contests.join_link(m, bot, int(mt.group(1)))
     await m.answer(WELCOME, reply_markup=await h.menu_for(m.from_user.id))
+
+
+@router.message(Command("app"))
+async def open_app(m: Message):
+    if not config.WEBAPP_URL:
+        return await m.answer("ℹ️ Web Ilova hozircha faqat serverda (HTTPS manzil bilan) ishlaydi.")
+    await m.answer(
+        "🚀 <b>Ovoz Battle &amp; Stars — Web Ilova</b>\n\n"
+        "Barcha funksiyalar (Balans, Ovoz Battle, Konkurslar, Reyting, Random Son) bitta zamonaviy ilovada 👇",
+        reply_markup=kb.markup([[kb.ib("🚀 Web Ilovani ochish", web_app=config.WEBAPP_URL, style=kb.SUCCESS)]]),
+    )
 
 
 @router.message(Command("cancel"))

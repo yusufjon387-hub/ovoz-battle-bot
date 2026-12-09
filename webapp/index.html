@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>Ovoz Battle &amp; Stars</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/bodymovin/5.12.2/lottie.min.js" defer></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/webapp/static/styles.css" />
+</head>
+<body>
+  <div class="bg-orb orb-1"></div>
+  <div class="bg-orb orb-2"></div>
+  <div class="bg-orb orb-3"></div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <div class="app-shell">
+    <header class="topbar glass">
+      <div class="user-pill">
+        <div id="user-avatar" class="avatar">⭐</div>
+        <div class="user-meta">
+          <div id="user-name" class="user-name">Yuklanmoqda...</div>
+          <div id="user-handle" class="user-handle">@uzc_konkursbot</div>
+        </div>
+      </div>
+      <div class="topbar-right">
+        <div class="stars-chip" id="top-stars-chip">
+          <span class="pe" data-emoji="💰">💰</span>
+          <span id="top-stars-val">0</span>
+        </div>
+        <button id="refresh-btn" class="icon-btn" title="Yangilash" aria-label="Yangilash">
+          <span class="pe" data-emoji="🔄">🔄</span>
+        </button>
+      </div>
+    </header>
+
+    <main id="content" class="content">
+      <div id="loader" class="loader-wrap">
+        <div class="spinner"></div>
+        <div class="loader-text">Ma'lumotlar yuklanmoqda...</div>
+      </div>
+      <div id="auth-error" class="gate-card glass hidden">
+        <div class="gate-icon"><span class="pe pe-lg" data-emoji="🚀">🚀</span></div>
+        <h2>Telegram orqali oching</h2>
+        <p id="auth-error-msg">Ushbu Web Ilova faqat Telegram bot ichida xavfsiz ishlaydi.</p>
+        <a id="open-bot-link" class="btn btn-primary" href="https://t.me/uzc_konkursbot" target="_blank" rel="noopener">Botga o'tish</a>
+      </div>
+      <div id="sub-gate" class="gate-card glass hidden"></div>
+      <div id="view-root" class="view-root hidden"></div>
+    </main>
+
+    <nav id="bottom-nav" class="bottom-nav glass hidden">
+      <button class="nav-item active" data-tab="cabinet">
+        <span class="nav-ico"><span class="pe" data-emoji="👤">👤</span></span>
+        <span class="nav-lbl">Kabinet</span>
+      </button>
+      <button class="nav-item" data-tab="battles">
+        <span class="nav-ico"><span class="pe" data-emoji="⚔️">⚔️</span></span>
+        <span class="nav-lbl">Batllar</span>
+      </button>
+      <button class="nav-item" data-tab="contests">
+        <span class="nav-ico"><span class="pe" data-emoji="🎉">🎉</span></span>
+        <span class="nav-lbl">Konkurs</span>
+      </button>
+      <button class="nav-item" data-tab="explore">
+        <span class="nav-ico"><span class="pe" data-emoji="🏆">🏆</span></span>
+        <span class="nav-lbl">Top</span>
+      </button>
+      <button id="nav-admin" class="nav-item hidden" data-tab="admin">
+        <span class="nav-ico"><span class="pe" data-emoji="🛠">🛠</span></span>
+        <span class="nav-lbl">Admin</span>
+      </button>
+    </nav>
+  </div>
+
+  <script src="/webapp/static/app.js"></script>
+</body>
+</html>

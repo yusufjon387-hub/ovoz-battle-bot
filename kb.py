@@ -1,9 +1,11 @@
-from aiogram.types import KeyboardButton, ReplyKeyboardMarkup, InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram.types import KeyboardButton, ReplyKeyboardMarkup, InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
 
 import json
 import os
 
 from dotenv import load_dotenv
+
+import config
 
 load_dotenv()
 
@@ -36,17 +38,19 @@ def both(text):
     return {text, _icon(text)[1]}
 
 
-def rb(text, style=None):
+def rb(text, style=None, web_app=None):
     icon, text = _icon(text)
     d = {"text": text}
     if icon:
         d["icon_custom_emoji_id"] = icon
     if style:
         d["style"] = style
+    if web_app:
+        d["web_app"] = WebAppInfo(url=web_app)
     return KeyboardButton(**d)
 
 
-def ib(text, cb=None, url=None, style=None):
+def ib(text, cb=None, url=None, style=None, web_app=None):
     icon, text = _icon(text)
     d = {"text": text}
     if icon:
@@ -57,6 +61,8 @@ def ib(text, cb=None, url=None, style=None):
         d["url"] = url
     if style:
         d["style"] = style
+    if web_app:
+        d["web_app"] = WebAppInfo(url=web_app)
     return InlineKeyboardButton(**d)
 
 
@@ -64,6 +70,7 @@ def markup(rows):
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
+BTN_APP = "🚀 Web Ilova"
 BTN_CAB = "👤 Shaxsiy kabinet"
 BTN_BAL = "💰 Balans"
 BTN_RATE = "🏆 Reyting"
@@ -88,12 +95,15 @@ A_HOME = "🏠 Asosiy menyu"
 
 
 def main_menu(admin=False):
-    rows = [
+    rows = []
+    if config.WEBAPP_URL:
+        rows.append([rb(BTN_APP, SUCCESS, web_app=config.WEBAPP_URL)])
+    rows.extend([
         [rb(BTN_CAB, PRIMARY), rb(BTN_BAL, SUCCESS)],
         [rb(BTN_RATE, SUCCESS), rb(BTN_TOP, PRIMARY)],
         [rb(BTN_PAY, PRIMARY), rb(BTN_ABOUT, PRIMARY)],
         [rb(BTN_CONTEST, SUCCESS), rb(BTN_RANDOM, PRIMARY)],
-    ]
+    ])
     if admin:
         rows.append([rb(BTN_ADMIN, DANGER)])
     return ReplyKeyboardMarkup(resize_keyboard=True, keyboard=rows)

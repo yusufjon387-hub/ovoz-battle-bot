@@ -11,10 +11,12 @@ from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramRetryAfter
 from aiogram.fsm.storage.memory import MemoryStorage
+from aiogram.types import MenuButtonWebApp, WebAppInfo
 from aiogram.webhook.aiohttp_server import SimpleRequestHandler
 
 import config
 import db
+import webapp
 from middleware import GuardMiddleware
 from handlers import user, tools, contests, admin
 
@@ -52,6 +54,7 @@ def build_web_app(dp: Dispatcher, bot: Bot, webhook_secret: str | None = None) -
     app.router.add_get("/", _handle_root)
     app.router.add_get("/ping", _handle_ping)
     app.router.add_get("/health", _handle_health)
+    webapp.register_routes(app, bot)
     if webhook_secret:
         SimpleRequestHandler(
             dispatcher=dp,
@@ -158,8 +161,27 @@ async def main():
         tasks.append(asyncio.create_task(contests.refresher(bot)))
         tasks.append(asyncio.create_task(keep_alive()))
 
-        me = await bot.me()
+        me = None
+        for attempt in range(3):
+            try:
+                me = await bot.me()
+                break
+            except Exception as e:
+                if attempt == 2:
+                    raise
+                logging.warning("Telegram API ulanish qayta urinilmoqda (%s/3): %s", attempt + 1, e)
+                await asyncio.sleep(2)
         logging.info("Bot ishga tushdi: @%s | DB: %s", me.username, db.backend())
+
+        if config.WEBAPP_URL:
+            try:
+                await bot.set_chat_menu_button(
+                    menu_button=MenuButtonWebApp(text="🚀 Ilova", web_app=WebAppInfo(url=config.WEBAPP_URL))
+                )
+                logging.info("Web App menu tugmasi sozlandi: %s", config.WEBAPP_URL)
+            except Exception as e:
+                logging.warning("Menu tugmasini sozlashda xatolik: %s", e)
+            tasks.append(asyncio.create_task(webapp._ensure_emoji_meta(bot)))
 
         if want_webhook and await setup_webhook(bot, f"{base_url}/webhook", secret, allowed):
             await dp.emit_startup(bot=bot)

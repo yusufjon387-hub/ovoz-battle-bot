@@ -18,6 +18,8 @@ else:
 
 RENDER_EXTERNAL_URL = os.getenv("RENDER_EXTERNAL_URL", "").strip().rstrip("/")
 WEBHOOK_URL = os.getenv("WEBHOOK_URL", "").strip().rstrip("/")
+_BASE_URL = WEBHOOK_URL or RENDER_EXTERNAL_URL
+WEBAPP_URL = os.getenv("WEBAPP_URL", "").strip().rstrip("/") or (f"{_BASE_URL}/webapp" if _BASE_URL else "")
 KEEP_ALIVE_URL = (os.getenv("KEEP_ALIVE_URL", "").strip().rstrip("/") or RENDER_EXTERNAL_URL)
 KEEP_ALIVE_INTERVAL = max(60, int(os.getenv("KEEP_ALIVE_INTERVAL", "300") or 300))
 USE_WEBHOOK = os.getenv("USE_WEBHOOK", "auto").strip().lower()
