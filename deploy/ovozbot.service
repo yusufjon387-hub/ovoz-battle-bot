@@ -1,0 +1,14 @@
+[Unit]
+Description=Ovoz Battle Telegram Bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+WorkingDirectory=/opt/ovoz_bot
+ExecStart=/opt/ovoz_bot/venv/bin/python main.py
+Restart=always
+RestartSec=5
+EnvironmentFile=/opt/ovoz_bot/.env
+
+[Install]
+WantedBy=multi-user.target

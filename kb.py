@@ -1,0 +1,123 @@
+from aiogram.types import KeyboardButton, ReplyKeyboardMarkup, InlineKeyboardButton, InlineKeyboardMarkup
+
+import json
+import os
+
+from dotenv import load_dotenv
+
+load_dotenv()
+
+PRIMARY, SUCCESS, DANGER = "primary", "success", "danger"  # ko'k, yashil, qizil
+
+# emoji.json: {"👤": "premium_emoji_id", ...} — tugma matni shu emoji bilan boshlansa, premium emoji qo'yiladi
+_EMOJI = {}
+try:
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "emoji.json"), encoding="utf-8") as _f:
+        for _k, _v in json.load(_f).items():
+            if _v and not _k.startswith("_"):
+                _EMOJI[_k.replace("\ufe0f", "")] = str(_v).strip()
+except Exception:
+    pass
+
+if os.getenv("PREMIUM_EMOJI", "1") == "0":  # .env: PREMIUM_EMOJI=0 — oddiy emojiga qaytarish
+    _EMOJI = {}
+
+
+def _icon(text):
+    parts = text.split(" ", 1)
+    cid = _EMOJI.get(parts[0].replace("\ufe0f", ""))
+    if cid and len(parts) == 2:
+        return cid, parts[1]
+    return None, text
+
+
+def both(text):
+    """Reply tugma bosilganda Telegram faqat matnni yuboradi (premium emoji matnda bo'lmaydi) — ikkala variantni qabul qilamiz."""
+    return {text, _icon(text)[1]}
+
+
+def rb(text, style=None):
+    icon, text = _icon(text)
+    d = {"text": text}
+    if icon:
+        d["icon_custom_emoji_id"] = icon
+    if style:
+        d["style"] = style
+    return KeyboardButton(**d)
+
+
+def ib(text, cb=None, url=None, style=None):
+    icon, text = _icon(text)
+    d = {"text": text}
+    if icon:
+        d["icon_custom_emoji_id"] = icon
+    if cb:
+        d["callback_data"] = cb
+    if url:
+        d["url"] = url
+    if style:
+        d["style"] = style
+    return InlineKeyboardButton(**d)
+
+
+def markup(rows):
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+BTN_CAB = "👤 Shaxsiy kabinet"
+BTN_BAL = "💰 Balans"
+BTN_RATE = "🏆 Reyting"
+BTN_TOP = "🔥 Top Kanallar"
+BTN_PAY = "💳 To'lov kanali"
+BTN_ABOUT = "🟣 Bot haqida"
+BTN_CONTEST = "🎉 Konkurs yaratish"
+BTN_RANDOM = "🎲 Random Son"
+
+
+BTN_ADMIN = "🛠 Admin panel"
+A_STATS = "📊 Statistika"
+A_BC = "📢 Xabar yuborish"
+A_CH = "📡 Majburiy kanallar"
+A_ADM = "👮 Adminlar"
+A_PAY = "💳 To'lov kanalini o'zgartirish"
+A_SET = "⚙️ Sozlamalar"
+A_BOOST = "⚡ Boost berish"
+A_WD = "💸 So'rovlar"
+A_BAN = "🚫 Ban / Unban"
+A_HOME = "🏠 Asosiy menyu"
+
+
+def main_menu(admin=False):
+    rows = [
+        [rb(BTN_CAB, PRIMARY), rb(BTN_BAL, SUCCESS)],
+        [rb(BTN_RATE, SUCCESS), rb(BTN_TOP, PRIMARY)],
+        [rb(BTN_PAY, PRIMARY), rb(BTN_ABOUT, PRIMARY)],
+        [rb(BTN_CONTEST, SUCCESS), rb(BTN_RANDOM, PRIMARY)],
+    ]
+    if admin:
+        rows.append([rb(BTN_ADMIN, DANGER)])
+    return ReplyKeyboardMarkup(resize_keyboard=True, keyboard=rows)
+
+
+def admin_menu():
+    return ReplyKeyboardMarkup(resize_keyboard=True, keyboard=[
+        [rb(A_STATS, PRIMARY), rb(A_BC, SUCCESS)],
+        [rb(A_CH, PRIMARY), rb(A_ADM, PRIMARY)],
+        [rb(A_PAY, SUCCESS), rb(A_SET, SUCCESS)],
+        [rb(A_BOOST, PRIMARY), rb(A_WD, PRIMARY)],
+        [rb(A_BAN, DANGER)],
+        [rb(A_HOME, DANGER)],
+    ])
+
+
+def contest_menu():
+    return markup([
+        [ib("🎉 Konkurs yaratish (Botda)", cb="c_new", style=SUCCESS)],
+        [ib("🎙 Ovoz Battle (Kanalda #ovozbatl)", cb="c_ovoz_info")],
+        [ib("🔥 TOP-10 Batl Kanallar", cb="top_channels")],
+        [ib("⚔️ 1 vs 1 Batl yaratish", cb="b_new")],
+    ])
+
+
+def cancel_kb():
+    return markup([[ib("❌ Bekor qilish", cb="cancel", style=DANGER)]])

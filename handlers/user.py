@@ -1,0 +1,243 @@
+import time
+from urllib.parse import quote
+
+from aiogram import Router, F, Bot
+import re
+from aiogram.filters import CommandStart, Command, CommandObject
+from aiogram.fsm.context import FSMContext
+from aiogram.types import Message, CallbackQuery
+
+import db
+import kb
+import helpers as h
+from handlers import contests
+
+router = Router()
+
+WELCOME = (
+    "👋 <b>Assalomu alaykum! Botga xush kelibsiz!</b>\n\n"
+    "✨ <b>Bu bot orqali siz:</b>\n"
+    "• Do'stlaringizni taklif qilib ⭐ <b>Telegram Stars</b> yig'ishingiz va yechib olishingiz;\n"
+    "• O'zingizning kanalingiz uchun <b>Konkurslar</b> yaratishingiz;\n"
+    "• 🎙 <b>Ovoz Battle</b> musobaqalarini o'tkazishingiz mumkin!\n\n"
+    "👇 Quyidagi menyudan foydalaning:"
+)
+LINE = "━━━━━━━━━━━━━━━━━━"
+
+
+@router.message(CommandStart())
+async def start(m: Message, state: FSMContext, command: CommandObject, bot: Bot):
+    await state.clear()
+    arg = command.args or ""
+    mt = re.fullmatch(r"v(\d+)_(\d+)", arg)
+    if mt:
+        return await contests.vote_link(m, bot, int(mt.group(1)), int(mt.group(2)))
+    mt = re.fullmatch(r"j(\d+)", arg)
+    if mt:
+        return await contests.join_link(m, bot, int(mt.group(1)))
+    await m.answer(WELCOME, reply_markup=await h.menu_for(m.from_user.id))
+
+
+@router.message(Command("cancel"))
+async def cancel(m: Message, state: FSMContext):
+    await state.clear()
+    await m.answer("❌ Bekor qilindi.", reply_markup=await h.menu_for(m.from_user.id))
+
+
+@router.callback_query(F.data == "cancel")
+async def cancel_cb(cb: CallbackQuery, state: FSMContext):
+    await state.clear()
+    await h.safe_edit(cb.message, "❌ Bekor qilindi.")
+    await cb.answer()
+
+
+@router.callback_query(F.data == "check_sub")
+async def check_sub(cb: CallbackQuery, bot: Bot):
+    if await h.missing_channels(bot, cb.from_user.id, use_cache=False):
+        await cb.answer("❌ Siz hali hamma kanalga obuna bo'lmadingiz!", show_alert=True)
+        return
+    await h.credit_referral(bot, cb.from_user.id)
+    try:
+        await cb.message.delete()
+    except Exception:
+        pass
+    await cb.message.answer(WELCOME, reply_markup=await h.menu_for(cb.from_user.id))
+    await cb.answer()
+
+
+# ---------- Shaxsiy kabinet ----------
+@router.message(F.text.in_(kb.both(kb.BTN_CAB)))
+async def cabinet(m: Message, state: FSMContext, bot: Bot):
+    await state.clear()
+    u = await db.get_user(m.from_user.id)
+    me = await h.bot_username(bot)
+    link = f"https://t.me/{me}?start=ref_{m.from_user.id}"
+    base = await h.base_reward()
+    if h.boost_active(u):
+        days = max(1, int((u["boost_until"] - time.time()) // 86400) + 1)
+        boost = f"Mavjud ✅ ({u['boost_value']} Stars, {days} kun qoldi)"
+        reward = u["boost_value"]
+    else:
+        boost = f"Mavjud emas (Oddiy: {base} Stars)"
+        reward = base
+    text = (
+        "👤 <b>Shaxsiy kabinet</b>\n\n"
+        f"🆔 <b>Sizning ID:</b> <code>{m.from_user.id}</code>\n\n"
+        f"🔗 <b>Taklif havolangiz:</b> {link}\n\n"
+        f"⚡ <b>Faol Boost:</b> {boost}\n\n"
+        f"Havolani do'stlaringizga ulashing — har bir havola orqali botga qo'shilgan yangi foydalanuvchi uchun "
+        f"hisobingizga ⭐ <b>{reward} Stars</b> qo'shiladi.\n\n"
+        "⭐ Stars — Telegram ichki valyutasi. Yig'ilgan Starslarni «Balans» bo'limida yechib olishingiz mumkin."
+    )
+    share = f"https://t.me/share/url?url={quote(link)}&text={quote('⭐ Telegram Stars ishlash uchun botga qo`shiling!')}"
+    await m.answer(text, reply_markup=kb.markup([[kb.ib("🚀 Do'stlarga ulashish", url=share, style=kb.SUCCESS)]]))
+
+
+# ---------- Balans ----------
+@router.message(F.text.in_(kb.both(kb.BTN_BAL)))
+async def balance(m: Message, state: FSMContext):
+    await state.clear()
+    u = await db.get_user(m.from_user.id)
+    text = (
+        "💰 <b>Balans</b>\n\n"
+        f"👥 <b>Taklif qilinganlar:</b> {u['referrals']}\n\n"
+        f"⭐ <b>Ishlab topilgan Stars:</b> {u['earned']}\n\n"
+        f"💳 <b>Yechib olish mumkin:</b> {u['stars']} Stars"
+    )
+    await m.answer(text, reply_markup=kb.markup([[kb.ib("💸 Stars yechish", cb="withdraw", style=kb.SUCCESS)]]))
+
+
+@router.callback_query(F.data == "withdraw")
+async def withdraw(cb: CallbackQuery, bot: Bot):
+    u = await db.get_user(cb.from_user.id)
+    min_w = int(await db.get_setting("min_withdraw"))
+    if u["stars"] < min_w:
+        await cb.answer(f"❗ Minimal yechib olish: {min_w} Stars.\nSizda: {u['stars']} Stars", show_alert=True)
+        return
+    amount = u["stars"]
+    if not await db.exec_rc("UPDATE users SET stars=stars-? WHERE id=? AND stars>=?", (amount, u["id"], amount)):
+        await cb.answer("❗ Xatolik, qayta urinib ko'ring.", show_alert=True)
+        return
+    wid = await db.execute("INSERT INTO withdrawals(user_id,amount,created_at) VALUES(?,?,?)",
+                           (u["id"], amount, int(time.time())))
+    await cb.answer("✅ So'rov yuborildi!", show_alert=True)
+    await cb.message.answer(f"✅ <b>So'rovingiz qabul qilindi!</b>\n\n⭐ {amount} Stars yechib olish uchun adminga yuborildi (#{wid}).\n"
+                            "To'lov amalga oshirilgach xabar beramiz.")
+    text = (f"💸 <b>Yangi yechib olish so'rovi #{wid}</b>\n\n👤 {h.user_link(u['id'], u['full_name'])}"
+            f"{' (@' + u['username'] + ')' if u['username'] else ''}\n🆔 <code>{u['id']}</code>\n⭐ <b>{amount} Stars</b>")
+    mk = kb.markup([[kb.ib("✅ To'landi", cb=f"wd_ok:{wid}", style=kb.SUCCESS),
+                     kb.ib("❌ Rad etish", cb=f"wd_no:{wid}", style=kb.DANGER)]])
+    for aid in await h.all_admins():
+        try:
+            await bot.send_message(aid, text, reply_markup=mk)
+        except Exception:
+            pass
+
+
+# ---------- Reyting ----------
+async def build_rating():
+    reward = await db.get_setting("ref_reward")
+    rows = await db.fetchall(
+        "SELECT referrer, COUNT(*) c FROM referral_log WHERE ts>=? GROUP BY referrer ORDER BY c DESC LIMIT 10",
+        (int(time.time()) - 7 * 86400,))
+    if rows:
+        lines = []
+        for i, r in enumerate(rows):
+            u = await db.get_user(r["referrer"])
+            lines.append(f"{h.medal(i)} {h.esc(u['full_name']) if u else r['referrer']} — <b>{r['c']} ta</b>")
+        body = "\n".join(lines)
+    else:
+        body = "<i>Hozircha reyting bo'sh. Birinchi bo'lib do'stlaringizni taklif qiling!</i>"
+    text = (f"🏆 <b>ENG FAOL DO'ST TAKLIF QILGANLAR REYTINGI (1 HAFTALIK)</b> 🏆\n\n{LINE}\n{body}\n{LINE}\n\n"
+            f"🔗 Do'stlaringizni taklif qiling va reytingda yuqoriga ko'tariling!\n"
+            f"Har bir yangi do'st uchun — ⭐ <b>{reward} Stars</b>")
+    return text, kb.markup([[kb.ib("🔥 TOP-10 Batl Kanallar", cb="top_channels")]])
+
+
+@router.message(F.text.in_(kb.both(kb.BTN_RATE)))
+async def rating(m: Message, state: FSMContext):
+    await state.clear()
+    text, mk = await build_rating()
+    await m.answer(text, reply_markup=mk)
+
+
+@router.callback_query(F.data == "rating")
+async def rating_cb(cb: CallbackQuery):
+    text, mk = await build_rating()
+    await h.safe_edit(cb.message, text, mk)
+    await cb.answer()
+
+
+# ---------- Top kanallar ----------
+async def build_top():
+    rows = await db.fetchall(
+        "SELECT bc.chat_id, bc.title, bc.username, COUNT(b.id) c FROM battles b "
+        "JOIN bot_channels bc ON bc.chat_id=b.chat_id GROUP BY b.chat_id ORDER BY c DESC LIMIT 10")
+    if rows:
+        lines = []
+        for i, r in enumerate(rows):
+            if r["username"]:
+                name = f'<a href="https://t.me/{r["username"]}">{h.esc(r["title"])}</a> (@{r["username"]})'
+            else:
+                name = h.esc(r["title"])
+            lines.append(f"{h.medal(i)} {name} — <b>{r['c']} ta batl</b> ⚔️")
+        body = "\n".join(lines)
+    else:
+        body = "<i>Hozircha batl o'tkazgan kanallar yo'q.</i>"
+    text = (f"🔥 <b>TOP-10 ENG KO'P OVOZ BATL O'TKAZGAN KANALLAR</b> 🔥\n\n{LINE}\n{body}\n{LINE}\n\n"
+            "💡 <i>Kanalingizga botni admin qilib, #ovozbatl deb yozing va reytingda yetakchi bo'ling!</i>")
+    return text, kb.markup([[kb.ib("🔄 Yangilash", cb="top_channels")],
+                            [kb.ib("👥 Do'st taklif qilganlar", cb="rating")]])
+
+
+@router.message(F.text.in_(kb.both(kb.BTN_TOP)))
+async def top_channels(m: Message, state: FSMContext):
+    await state.clear()
+    text, mk = await build_top()
+    await m.answer(text, reply_markup=mk)
+
+
+@router.callback_query(F.data == "top_channels")
+async def top_channels_cb(cb: CallbackQuery):
+    text, mk = await build_top()
+    await h.safe_edit(cb.message, text, mk)
+    await cb.answer("🔄 Yangilandi")
+
+
+# ---------- To'lov kanali ----------
+@router.message(F.text.in_(kb.both(kb.BTN_PAY)))
+async def pay_channel(m: Message, state: FSMContext):
+    await state.clear()
+    ch = (await db.get_setting("pay_channel")).strip()
+    if not ch:
+        await m.answer("💳 <b>RASMIY TO'LOV KANALI</b>\n\nTo'lov kanali hali sozlanmagan.")
+        return
+    uname = ch.lstrip("@")
+    text = ("💳 <b>RASMIY TO'LOV KANALI</b>\n\nBarcha Stars yechish so'rovlari va to'lov hisobotlari ushbu kanalda "
+            f"e'lon qilib boriladi:\n👉 @{uname}\n\nQuyidagi tugma orqali to'lov kanalimizga obuna bo'lishingiz mumkin 👇")
+    await m.answer(text, reply_markup=kb.markup([[kb.ib("📢 To'lov kanaliga o'tish", url=f"https://t.me/{uname}")]]))
+
+
+# ---------- Bot haqida ----------
+@router.message(F.text.in_(kb.both(kb.BTN_ABOUT)))
+async def about(m: Message, state: FSMContext):
+    await state.clear()
+    reward = await db.get_setting("ref_reward")
+    min_w = await db.get_setting("min_withdraw")
+    await m.answer(
+        "🟣 <b>Bot haqida</b>\n\n"
+        "✨ <b>Ushbu bot orqali siz:</b>\n"
+        "• Do'stlaringizni taklif qilib ⭐ <b>Telegram Stars</b> yig'ishingiz va yechib olishingiz;\n"
+        "• Kanalingiz uchun <b>Konkurslar</b> yaratishingiz;\n"
+        "• <b>Ovoz Battle</b> musobaqalarini o'tkazishingiz mumkin!\n\n"
+        "⭐ <b>Referal tizimi:</b>\n"
+        f"• Har bir do'st uchun: <b>{reward} Stars</b>\n"
+        f"• Minimal yechib olish: <b>{min_w} Stars</b>\n\n"
+        "Barcha savollar bo'yicha adminga murojaat qilishingiz mumkin.")
+
+
+# ---------- Konkurs bo'limi ----------
+@router.message(F.text.in_(kb.both(kb.BTN_CONTEST)))
+async def contest_section(m: Message, state: FSMContext):
+    await state.clear()
+    await m.answer("🎉 <b>Konkurs &amp; Batl Bo'limi</b>\n\nQuyidagilardan birini tanlang 👇", reply_markup=kb.contest_menu())

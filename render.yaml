@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: ovoz-battle-bot
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python main.py
+    healthCheckPath: /health
+    envVars:
+      - key: BOT_TOKEN
+        sync: false          # BotFather tokenini Render Environment'ga qo'lda kiriting
+      - key: ADMIN_IDS
+        value: "7978843414"
+      - key: DATABASE_URL
+        sync: false          # Doimiy bepul PostgreSQL URL (masalan: Neon.tech yoki Supabase)
+      - key: KEEP_ALIVE_INTERVAL
+        value: "300"         # Har 5 daqiqada (300 soniya) keep-alive so'rov
+      - key: PREMIUM_EMOJI
+        value: "1"
