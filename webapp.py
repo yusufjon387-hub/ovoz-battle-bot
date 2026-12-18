@@ -17,6 +17,7 @@ from aiogram.exceptions import TelegramRetryAfter
 
 import config
 import db
+import gifts_catalog as gc
 import helpers as h
 import kb
 from handlers import contests
@@ -174,6 +175,7 @@ async def _build_bootstrap(bot: Bot, user_row, tg_user: dict) -> dict:
     min_withdraw = int(await db.get_setting("min_withdraw") or 15)
     battle_hours = int(await db.get_setting("battle_hours") or 24)
     pay_channel = (await db.get_setting("pay_channel") or "").strip()
+    pay_card = (await db.get_setting("pay_card") or "").strip()
 
     boost_active = h.boost_active(user_row)
     boost_days = max(1, int((user_row["boost_until"] - time.time()) // 86400) + 1) if boost_active else 0
@@ -288,14 +290,25 @@ async def _build_bootstrap(bot: Bot, user_row, tg_user: dict) -> dict:
         )
         ch_rows = await db.fetchall("SELECT * FROM channels ORDER BY id")
         adm_rows = await db.fetchall("SELECT user_id FROM admins ORDER BY user_id")
+        tu_rows = await db.fetchall(
+            "SELECT t.*, u.full_name, u.username FROM topups t "
+            "LEFT JOIN users u ON u.id=t.user_id WHERE t.status='pending' ORDER BY t.id LIMIT 15"
+        )
+        go_rows = await db.fetchall(
+            "SELECT g.*, u.full_name, u.username FROM gift_orders g "
+            "LEFT JOIN users u ON u.id=g.user_id WHERE g.status='pending' ORDER BY g.id LIMIT 15"
+        )
         admin_data = {
             "stats": {
                 "users": (await db.fetchone("SELECT COUNT(*) c FROM users"))["c"],
                 "today": (await db.fetchone("SELECT COUNT(*) c FROM users WHERE created_at>=?", (day,)))["c"],
                 "refs": (await db.fetchone("SELECT COUNT(*) c FROM referral_log"))["c"],
                 "stars": (await db.fetchone("SELECT COALESCE(SUM(stars),0) c FROM users"))["c"],
+                "som": (await db.fetchone("SELECT COALESCE(SUM(som_balance),0) c FROM users"))["c"],
                 "paid": (await db.fetchone("SELECT COALESCE(SUM(amount),0) c FROM withdrawals WHERE status='paid'"))["c"],
                 "pend": (await db.fetchone("SELECT COUNT(*) c FROM withdrawals WHERE status='pending'"))["c"],
+                "tu_pend": (await db.fetchone("SELECT COUNT(*) c FROM topups WHERE status='pending'"))["c"],
+                "g_pend": (await db.fetchone("SELECT COUNT(*) c FROM gift_orders WHERE status='pending'"))["c"],
                 "battles": (await db.fetchone("SELECT COUNT(*) c FROM battles"))["c"],
                 "contests": (await db.fetchone("SELECT COUNT(*) c FROM contests"))["c"],
             },
@@ -310,10 +323,45 @@ async def _build_bootstrap(bot: Bot, user_row, tg_user: dict) -> dict:
                 }
                 for w in pend_rows
             ],
+            "topups": [
+                {
+                    "id": t["id"],
+                    "user_id": t["user_id"],
+                    "full_name": t["full_name"] or str(t["user_id"]),
+                    "username": t["username"] or "",
+                    "amount": t["amount"],
+                    "note": t["note"] or "",
+                    "has_photo": bool(t["proof_file_id"]),
+                }
+                for t in tu_rows
+            ],
+            "gift_orders": [
+                {
+                    "id": g["id"],
+                    "user_id": g["user_id"],
+                    "full_name": g["full_name"] or str(g["user_id"]),
+                    "username": g["username"] or "",
+                    "target": g["target"],
+                    "gift_emoji": g["gift_emoji"],
+                    "gift_stars": g["gift_stars"],
+                    "price_som": g["price_som"],
+                    "note": g["note"] or "",
+                }
+                for g in go_rows
+            ],
             "channels": [_channel_dict(c) | {"id": c["id"]} for c in ch_rows],
             "primary_admins": list(config.ADMIN_IDS),
             "db_admins": [r["user_id"] for r in adm_rows],
         }
+
+    my_gifts = await db.fetchall(
+        "SELECT * FROM gift_orders WHERE user_id=? ORDER BY id DESC LIMIT 12",
+        (uid,),
+    )
+    my_topups = await db.fetchall(
+        "SELECT * FROM topups WHERE user_id=? ORDER BY id DESC LIMIT 8",
+        (uid,),
+    )
 
     return {
         "ok": True,
@@ -325,6 +373,7 @@ async def _build_bootstrap(bot: Bot, user_row, tg_user: dict) -> dict:
             "full_name": user_row["full_name"] or "Foydalanuvchi",
             "photo_url": tg_user.get("photo_url") or "",
             "stars": user_row["stars"],
+            "som_balance": user_row["som_balance"],
             "earned": user_row["earned"],
             "referrals": user_row["referrals"],
             "boost_active": boost_active,
@@ -341,7 +390,30 @@ async def _build_bootstrap(bot: Bot, user_row, tg_user: dict) -> dict:
             "min_withdraw": min_withdraw,
             "battle_hours": battle_hours,
             "pay_channel": pay_channel,
+            "pay_card": pay_card,
         },
+        "gifts": gc.GIFTS,
+        "my_gift_orders": [
+            {
+                "id": r["id"],
+                "target": r["target"],
+                "gift_emoji": r["gift_emoji"],
+                "gift_stars": r["gift_stars"],
+                "price_som": r["price_som"],
+                "status": r["status"],
+                "created_at": r["created_at"],
+            }
+            for r in my_gifts
+        ],
+        "my_topups": [
+            {
+                "id": r["id"],
+                "amount": r["amount"],
+                "status": r["status"],
+                "created_at": r["created_at"],
+            }
+            for r in my_topups
+        ],
         "battles": battles,
         "contests": contests_out,
         "rating": rating,
@@ -831,6 +903,175 @@ def register_routes(app: web.Application, bot: Bot):
         await db.execute("UPDATE users SET banned=? WHERE id=?", (nv, u["id"]))
         return web.json_response({"ok": True, "banned": bool(nv)})
 
+    async def api_topup_create(request: web.Request) -> web.Response:
+        user_row, _ = await _auth(request)
+        body = await request.json()
+        try:
+            amt = int(body.get("amount", 0))
+        except (TypeError, ValueError):
+            return web.json_response({"ok": False, "error": "Summa noto'g'ri."}, status=400)
+        if not 1000 <= amt <= 50_000_000:
+            return web.json_response({"ok": False, "error": "Summa 1 000 dan 50 000 000 so'mgacha bo'lishi kerak."}, status=400)
+        note = str(body.get("note", "")).strip()[:300]
+        if not note:
+            return web.json_response({"ok": False, "error": "To'lov izohi/chek ma'lumotini kiriting (yoki botga chek rasmini yuboring)."}, status=400)
+        tid = await db.execute(
+            "INSERT INTO topups(user_id,amount,proof_file_id,note,status,created_at) VALUES(?,?,?,?,?,?)",
+            (user_row["id"], amt, "", note, "pending", int(time.time())),
+        )
+        caption = (
+            f"📥 <b>Hisob to'ldirish so'rovi #{tid}</b> (Web Ilova)\n\n"
+            f"👤 {h.user_link(user_row['id'], user_row['full_name'])}"
+            f"{' (@' + user_row['username'] + ')' if user_row['username'] else ''}\n"
+            f"🆔 <code>{user_row['id']}</code>\n"
+            f"💵 Summa: <b>{gc.fmt_som(amt)} so'm</b>\n"
+            f"💬 Izoh: <i>{h.esc(note)}</i>"
+        )
+        mk = kb.markup([[
+            kb.ib("✅ Tasdiqlash", cb=f"tu_ok:{tid}", style=kb.SUCCESS),
+            kb.ib("❌ Rad etish", cb=f"tu_no:{tid}", style=kb.DANGER),
+        ]])
+        for aid in await h.all_admins():
+            try:
+                await bot.send_message(aid, caption, reply_markup=mk)
+            except Exception:
+                pass
+        return web.json_response({"ok": True, "tid": tid})
+
+    async def api_gift_buy(request: web.Request) -> web.Response:
+        user_row, _ = await _auth(request)
+        body = await request.json()
+        gift_key = str(body.get("gift_key", "")).strip()
+        target = str(body.get("target", "")).strip()
+        note = str(body.get("note", "")).strip()
+        if target and not target.isdigit() and not target.startswith("@"):
+            target = "@" + target
+        ok, res, oid = await gc.purchase_gift(bot, user_row, gift_key, target, note)
+        if not ok:
+            return web.json_response({"ok": False, "error": res}, status=400)
+        return web.json_response({"ok": True, "status": res, "order_id": oid})
+
+    async def api_battle_time(request: web.Request) -> web.Response:
+        user_row, _ = await _auth(request)
+        bid = int(request.match_info["bid"])
+        b = await db.fetchone("SELECT * FROM battles WHERE id=?", (bid,))
+        if not b or (user_row["id"] != b["creator"] and not await h.is_admin(user_row["id"])):
+            return web.json_response({"ok": False, "error": "Ruxsat yo'q."}, status=403)
+        if b["status"] != "active":
+            return web.json_response({"ok": False, "error": "Batl yakunlangan."}, status=400)
+        body = await request.json()
+        now = int(time.time())
+        if "hours" in body and body["hours"] is not None:
+            try:
+                hrs = float(body["hours"])
+            except (TypeError, ValueError):
+                return web.json_response({"ok": False, "error": "Soat qiymati noto'g'ri."}, status=400)
+            if not 0.02 <= hrs <= 720:
+                return web.json_response({"ok": False, "error": "0.02 dan 720 soatgacha kiriting."}, status=400)
+            new_end = int(now + hrs * 3600)
+        else:
+            try:
+                delta = int(body.get("delta_sec", 0))
+            except (TypeError, ValueError):
+                return web.json_response({"ok": False, "error": "Vaqt qiymati noto'g'ri."}, status=400)
+            new_end = max(now + 60, int(b["ends_at"]) + delta)
+        await db.execute("UPDATE battles SET ends_at=? WHERE id=?", (new_end, bid))
+        contests._dirty.add(bid)
+        return web.json_response({"ok": True, "ends_at": new_end})
+
+    async def api_admin_topup(request: web.Request) -> web.Response:
+        await _require_admin(request)
+        tid = int(request.match_info["tid"])
+        body = await request.json()
+        action = body.get("action")
+        if action not in ("approved", "rejected"):
+            return web.json_response({"ok": False, "error": "Noto'g'ri amal."}, status=400)
+        t = await db.fetchone("SELECT * FROM topups WHERE id=?", (tid,))
+        if not t or t["status"] != "pending":
+            return web.json_response({"ok": False, "error": "Bu so'rov allaqachon ko'rib chiqilgan."}, status=409)
+        if action == "approved":
+            await db.execute("UPDATE topups SET status='approved' WHERE id=?", (tid,))
+            await db.execute("UPDATE users SET som_balance=som_balance+? WHERE id=?", (t["amount"], t["user_id"]))
+            u = await db.get_user(t["user_id"])
+            msg = (
+                f"✅ <b>Hisob to'ldirish tasdiqlandi! (#{tid})</b>\n\n"
+                f"➕ <b>+{gc.fmt_som(t['amount'])} so'm</b>\n"
+                f"💵 Joriy hisobingiz: <b>{gc.fmt_som(u['som_balance'] if u else t['amount'])} so'm</b>"
+            )
+        else:
+            await db.execute("UPDATE topups SET status='rejected' WHERE id=?", (tid,))
+            msg = f"❌ <b>Hisob to'ldirish so'rovingiz (#{tid}) rad etildi.</b>"
+        try:
+            await bot.send_message(t["user_id"], msg)
+        except Exception:
+            pass
+        return web.json_response({"ok": True})
+
+    async def api_admin_gift(request: web.Request) -> web.Response:
+        await _require_admin(request)
+        oid = int(request.match_info["oid"])
+        body = await request.json()
+        action = body.get("action")
+        if action not in ("delivered", "cancelled"):
+            return web.json_response({"ok": False, "error": "Noto'g'ri amal."}, status=400)
+        g = await db.fetchone("SELECT * FROM gift_orders WHERE id=?", (oid,))
+        if not g or g["status"] != "pending":
+            return web.json_response({"ok": False, "error": "Buyurtma allaqachon ko'rib chiqilgan."}, status=409)
+        u = await db.get_user(g["user_id"])
+        if action == "delivered":
+            await db.execute("UPDATE gift_orders SET status='delivered' WHERE id=?", (oid,))
+            msg = f"✅ <b>Gift buyurtmangiz yuborildi! (#{oid})</b>\n\n🎁 {g['gift_emoji']} ({g['gift_stars']} ⭐) → <code>{h.esc(g['target'])}</code>"
+            pay_ch = (await db.get_setting("pay_channel") or "").strip()
+            if pay_ch:
+                try:
+                    await bot.send_message(
+                        pay_ch,
+                        f"🎁 <b>Gift yetkazildi! (#{oid})</b>\n\n"
+                        f"🎁 {g['gift_emoji']} ({g['gift_stars']} ⭐)\n"
+                        f"👤 Xaridor: {h.esc(u['full_name'] if u else '')}\n"
+                        f"🎯 Qabul qiluvchi: <code>{h.esc(g['target'])}</code>",
+                    )
+                except Exception:
+                    pass
+        else:
+            await db.execute("UPDATE gift_orders SET status='cancelled' WHERE id=?", (oid,))
+            await db.execute("UPDATE users SET som_balance=som_balance+? WHERE id=?", (g["price_som"], g["user_id"]))
+            msg = f"❌ <b>Gift buyurtmangiz (#{oid}) bekor qilindi.</b>\n\n💵 {gc.fmt_som(g['price_som'])} so'm hisobingizga qaytarildi."
+        try:
+            await bot.send_message(g["user_id"], msg)
+        except Exception:
+            pass
+        return web.json_response({"ok": True})
+
+    async def api_admin_pay_card(request: web.Request) -> web.Response:
+        await _require_admin(request)
+        body = await request.json()
+        card = str(body.get("card", "")).strip()
+        await db.set_setting("pay_card", card)
+        return web.json_response({"ok": True, "pay_card": card})
+
+    async def api_admin_som(request: web.Request) -> web.Response:
+        await _require_admin(request)
+        body = await request.json()
+        try:
+            uid = int(body.get("user_id"))
+            amt = int(body.get("amount"))
+        except (TypeError, ValueError):
+            return web.json_response({"ok": False, "error": "ID va summa raqam bo'lishi kerak."}, status=400)
+        u = await db.get_user(uid)
+        if not u:
+            return web.json_response({"ok": False, "error": "Foydalanuvchi bazada yo'q."}, status=404)
+        new_bal = max(0, int(u["som_balance"]) + amt)
+        await db.execute("UPDATE users SET som_balance=? WHERE id=?", (new_bal, uid))
+        try:
+            if amt >= 0:
+                await bot.send_message(uid, f"💵 <b>Hisobingiz to'ldirildi!</b>\n\n➕ +{gc.fmt_som(amt)} so'm\n💰 Joriy balans: <b>{gc.fmt_som(new_bal)} so'm</b>")
+            else:
+                await bot.send_message(uid, f"💵 <b>Hisobingiz yangilandi.</b>\n\n💰 Joriy balans: <b>{gc.fmt_som(new_bal)} so'm</b>")
+        except Exception:
+            pass
+        return web.json_response({"ok": True, "som_balance": new_bal})
+
     app.router.add_get("/webapp", index)
     app.router.add_get("/webapp/", index)
     app.router.add_get("/webapp/static/{name}", static_file)
@@ -839,14 +1080,21 @@ def register_routes(app: web.Application, bot: Bot):
     app.router.add_get("/api/bootstrap", api_bootstrap)
     app.router.add_post("/api/check-sub", api_check_sub)
     app.router.add_post("/api/withdraw", api_withdraw)
+    app.router.add_post("/api/topup", api_topup_create)
+    app.router.add_post("/api/gifts/buy", api_gift_buy)
     app.router.add_post("/api/battles", api_battle_create)
     app.router.add_post("/api/battles/{bid}/vote", api_battle_vote)
     app.router.add_post("/api/battles/{bid}/join", api_battle_join)
+    app.router.add_post("/api/battles/{bid}/time", api_battle_time)
     app.router.add_post("/api/battles/{bid}/finish", api_battle_finish)
     app.router.add_post("/api/contests", api_contest_create)
     app.router.add_post("/api/contests/{cid}/join", api_contest_join)
     app.router.add_post("/api/contests/{cid}/finish", api_contest_finish)
     app.router.add_post("/api/admin/withdraw/{wid}", api_admin_withdraw)
+    app.router.add_post("/api/admin/topup/{tid}", api_admin_topup)
+    app.router.add_post("/api/admin/gift/{oid}", api_admin_gift)
+    app.router.add_post("/api/admin/pay-card", api_admin_pay_card)
+    app.router.add_post("/api/admin/som", api_admin_som)
     app.router.add_post("/api/admin/settings", api_admin_settings)
     app.router.add_post("/api/admin/broadcast", api_admin_broadcast)
     app.router.add_post("/api/admin/channels", api_admin_channel_add)

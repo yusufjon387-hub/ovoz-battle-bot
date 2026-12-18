@@ -18,7 +18,7 @@ import config
 import db
 import webapp
 from middleware import GuardMiddleware
-from handlers import user, tools, contests, admin
+from handlers import user, tools, contests, admin, shop
 
 STARTED_AT = time.time()
 
@@ -141,6 +141,7 @@ async def main():
     dp.message.outer_middleware(GuardMiddleware())
     dp.callback_query.outer_middleware(GuardMiddleware())
     dp.include_router(user.router)
+    dp.include_router(shop.router)
     dp.include_router(tools.router)
     dp.include_router(contests.router)
     dp.include_router(admin.router)

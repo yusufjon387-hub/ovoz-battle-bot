@@ -38,6 +38,10 @@ class NewBattle(StatesGroup):
     hours = State()
 
 
+class EditBattleTime(StatesGroup):
+    hours = State()
+
+
 CH_PROMPT = ("📢 <b>Kanalni yuboring</b>\n\n1️⃣ Botni kanalingizga <b>admin</b> qiling (xabar yuborish huquqi bilan)\n"
              "2️⃣ Kanal @username yoki ID raqamini yuboring\n\nMasalan: <code>@mening_kanalim</code>")
 MEMBER = ("creator", "administrator", "member")
@@ -108,7 +112,7 @@ def battle_text(b, opts):
     head = b["title"] or "OVOZ BATTLE"
     if b["status"] != "active":
         return f"<b>{head}</b>\n📊 Ishtirokchilar: {len(opts)} ta\n\n🏁 <b>Batl yakunlandi!</b>"
-    body = (b["body"] or DEFAULT_BODY).replace("{soni}", str(len(opts)))
+    body = (b["body"] or DEFAULT_BODY).replace("{soni}", str(len(opts))).replace("{vaqt}", h.fmt_ts(b["ends_at"]))
     return f"<b>{head}</b>\n{body}"
 
 
@@ -622,3 +626,175 @@ async def scheduler(bot: Bot):
         except Exception:
             logging.exception("scheduler error")
         await asyncio.sleep(20)
+
+
+# ================= BATTLE TIME CONTROL =================
+def fmt_left(ends_at: int) -> str:
+    diff = max(0, int(ends_at - time.time()))
+    if diff == 0:
+        return "Yakunlangan"
+    d, rem = divmod(diff, 86400)
+    hr, rem = divmod(rem, 3600)
+    mn = rem // 60
+    if d > 0:
+        return f"{d} kun {hr} soat"
+    if hr > 0:
+        return f"{hr} soat {mn} daq"
+    return f"{max(1, mn)} daqiqa"
+
+
+async def battle_time_list_view(uid: int):
+    is_adm = await h.is_admin(uid)
+    now = int(time.time())
+    if is_adm:
+        rows = await db.fetchall(
+            "SELECT * FROM battles WHERE status='active' AND ends_at>? ORDER BY ends_at ASC LIMIT 20",
+            (now,),
+        )
+    else:
+        rows = await db.fetchall(
+            "SELECT * FROM battles WHERE status='active' AND ends_at>? AND creator=? ORDER BY ends_at ASC LIMIT 20",
+            (now, uid),
+        )
+    if not rows:
+        return (
+            "⏳ <b>Batl vaqtini nazorat qilish</b>\n\nHozircha boshqarish mumkin bo'lgan faol batllar yo'q.",
+            kb.markup([[kb.ib("⚔️ Yangi Batl yaratish", cb="b_new", style=kb.SUCCESS)]]),
+        )
+    btns = []
+    lines = ["⏳ <b>Faol batllar vaqti</b>\n\nQaysi batl vaqtini o'zgartirmoqchisiz? 👇\n"]
+    for b in rows:
+        clean_title = re.sub(r"<[^>]+>", "", b["title"] or f"Batl #{b['id']}")[:32]
+        left = fmt_left(b["ends_at"])
+        lines.append(f"• <b>#{b['id']} {h.esc(clean_title)}</b> — ⏳ {left} ({h.fmt_ts(b['ends_at'])})")
+        btns.append([kb.ib(f"⏳ #{b['id']} {clean_title[:20]} ({left})", cb=f"bt:{b['id']}", style=kb.PRIMARY)])
+    return "\n".join(lines), kb.markup(btns)
+
+
+async def battle_time_card_view(bid: int):
+    b = await db.fetchone("SELECT * FROM battles WHERE id=?", (bid,))
+    if not b or b["status"] != "active":
+        return None, None
+    clean_title = re.sub(r"<[^>]+>", "", b["title"] or f"Batl #{bid}")
+    text = (
+        f"⏳ <b>Batl vaqti nazorati #{bid}</b>\n\n"
+        f"🎙 <b>Batl:</b> {h.esc(clean_title)}\n"
+        f"📅 <b>Tugash vaqti:</b> {h.fmt_ts(b['ends_at'])}\n"
+        f"⏱ <b>Qolgan vaqt:</b> {fmt_left(b['ends_at'])}\n\n"
+        "Vaqt qo'shish, qisqartirish yoki yakunlash uchun tugmalardan foydalaning 👇"
+    )
+    mk = kb.markup([
+        [kb.ib("➕ +1 soat", cb=f"bt_adj:{bid}:3600", style=kb.SUCCESS),
+         kb.ib("➕ +6 soat", cb=f"bt_adj:{bid}:21600", style=kb.SUCCESS),
+         kb.ib("➕ +24 soat", cb=f"bt_adj:{bid}:86400", style=kb.SUCCESS)],
+        [kb.ib("➖ -1 soat", cb=f"bt_adj:{bid}:-3600", style=kb.DANGER),
+         kb.ib("➖ -6 soat", cb=f"bt_adj:{bid}:-21600", style=kb.DANGER)],
+        [kb.ib("✏️ Aniq soat kiritish", cb=f"bt_set:{bid}", style=kb.PRIMARY),
+         kb.ib("🏁 Hozir yakunlash", cb=f"bt_fin:{bid}", style=kb.DANGER)],
+        [kb.ib("🔄 Yangilash", cb=f"bt:{bid}"), kb.ib("⬅️ Ro'yxat", cb="bt_list")],
+    ])
+    return text, mk
+
+
+async def _can_manage_battle(uid: int, b) -> bool:
+    return bool(b) and (b["creator"] == uid or await h.is_admin(uid))
+
+
+@router.message(F.text.in_(kb.both(kb.BTN_BTIME)))
+async def btime_menu_btn(m: Message, state: FSMContext):
+    await state.clear()
+    text, mk = await battle_time_list_view(m.from_user.id)
+    await m.answer(text, reply_markup=mk)
+
+
+@router.callback_query(F.data == "bt_list")
+async def btime_list_cb(cb: CallbackQuery, state: FSMContext):
+    await state.clear()
+    text, mk = await battle_time_list_view(cb.from_user.id)
+    await h.safe_edit(cb.message, text, mk)
+    await cb.answer()
+
+
+@router.callback_query(F.data.startswith("bt:"))
+async def btime_card_cb(cb: CallbackQuery, state: FSMContext):
+    await state.clear()
+    bid = int(cb.data.split(":")[1])
+    b = await db.fetchone("SELECT * FROM battles WHERE id=?", (bid,))
+    if not await _can_manage_battle(cb.from_user.id, b):
+        return await cb.answer("❗ Ruxsat yo'q.", show_alert=True)
+    text, mk = await battle_time_card_view(bid)
+    if not text:
+        return await cb.answer("🏁 Bu batl allaqachon yakunlangan.", show_alert=True)
+    await h.safe_edit(cb.message, text, mk)
+    await cb.answer()
+
+
+@router.callback_query(F.data.startswith("bt_adj:"))
+async def btime_adj_cb(cb: CallbackQuery, bot: Bot):
+    _, bid_s, delta_s = cb.data.split(":")
+    bid, delta = int(bid_s), int(delta_s)
+    b = await db.fetchone("SELECT * FROM battles WHERE id=?", (bid,))
+    if not b or b["status"] != "active":
+        return await cb.answer("🏁 Bu batl yakunlangan.", show_alert=True)
+    if not await _can_manage_battle(cb.from_user.id, b):
+        return await cb.answer("❗ Ruxsat yo'q.", show_alert=True)
+    now = int(time.time())
+    new_end = max(now + 60, int(b["ends_at"]) + delta)
+    await db.execute("UPDATE battles SET ends_at=? WHERE id=?", (new_end, bid))
+    _dirty.add(bid)
+    text, mk = await battle_time_card_view(bid)
+    await h.safe_edit(cb.message, text, mk)
+    await cb.answer(f"✅ Yangi tugash vaqti: {h.fmt_ts(new_end)}")
+
+
+@router.callback_query(F.data.startswith("bt_set:"))
+async def btime_set_prompt(cb: CallbackQuery, state: FSMContext):
+    bid = int(cb.data.split(":")[1])
+    b = await db.fetchone("SELECT * FROM battles WHERE id=?", (bid,))
+    if not b or b["status"] != "active":
+        return await cb.answer("🏁 Bu batl yakunlangan.", show_alert=True)
+    if not await _can_manage_battle(cb.from_user.id, b):
+        return await cb.answer("❗ Ruxsat yo'q.", show_alert=True)
+    await state.set_state(EditBattleTime.hours)
+    await state.update_data(bid=bid)
+    await cb.message.answer(
+        f"⏳ Batl #{bid} hozirdan boshlab necha soatdan keyin tugasin?\n"
+        "Masalan: <code>12</code> (12 soat) yoki <code>0.5</code> (30 daqiqa), <code>0.1</code> (6 daqiqa):",
+        reply_markup=kb.cancel_kb(),
+    )
+    await cb.answer()
+
+
+@router.message(EditBattleTime.hours, F.text)
+async def btime_set_value(m: Message, state: FSMContext):
+    raw = m.text.replace(",", ".").strip()
+    try:
+        hrs = float(raw)
+    except ValueError:
+        return await m.answer("❗ Masalan <code>12</code> yoki <code>0.5</code> ko'rinishida son kiriting.", reply_markup=kb.cancel_kb())
+    if not 0.02 <= hrs <= 720:
+        return await m.answer("❗ 0.02 dan 720 soatgacha kiriting.", reply_markup=kb.cancel_kb())
+    d = await state.get_data()
+    bid = d["bid"]
+    await state.clear()
+    b = await db.fetchone("SELECT * FROM battles WHERE id=?", (bid,))
+    if not b or b["status"] != "active" or not await _can_manage_battle(m.from_user.id, b):
+        return await m.answer("❗ Batl topilmadi yoki yakunlangan.", reply_markup=await h.menu_for(m.from_user.id))
+    new_end = int(time.time() + hrs * 3600)
+    await db.execute("UPDATE battles SET ends_at=? WHERE id=?", (new_end, bid))
+    _dirty.add(bid)
+    text, mk = await battle_time_card_view(bid)
+    await m.answer(f"✅ Batl #{bid} vaqti yangilandi!\n\n{text}", reply_markup=mk)
+
+
+@router.callback_query(F.data.startswith("bt_fin:"))
+async def btime_finish_cb(cb: CallbackQuery, bot: Bot):
+    bid = int(cb.data.split(":")[1])
+    b = await db.fetchone("SELECT * FROM battles WHERE id=?", (bid,))
+    if not b or b["status"] != "active":
+        return await cb.answer("🏁 Batl allaqachon yakunlangan.", show_alert=True)
+    if not await _can_manage_battle(cb.from_user.id, b):
+        return await cb.answer("❗ Ruxsat yo'q.", show_alert=True)
+    await finish_battle(bot, b)
+    await h.safe_edit(cb.message, f"🏁 Batl #{bid} yakunlandi va g'olib e'lon qilindi.")
+    await cb.answer("🏁 Yakunlandi!")

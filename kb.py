@@ -73,11 +73,14 @@ def markup(rows):
 BTN_APP = "🚀 Web Ilova"
 BTN_CAB = "👤 Shaxsiy kabinet"
 BTN_BAL = "💰 Balans"
+BTN_TOPUP = "💳 Hisob to'ldirish"
+BTN_GIFT = "🎁 Gift olish"
 BTN_RATE = "🏆 Reyting"
 BTN_TOP = "🔥 Top Kanallar"
-BTN_PAY = "💳 To'lov kanali"
+BTN_PAY = "📢 To'lov kanali"
 BTN_ABOUT = "🟣 Bot haqida"
 BTN_CONTEST = "🎉 Konkurs yaratish"
+BTN_BTIME = "⏳ Batl vaqti"
 BTN_RANDOM = "🎲 Random Son"
 
 
@@ -87,6 +90,11 @@ A_BC = "📢 Xabar yuborish"
 A_CH = "📡 Majburiy kanallar"
 A_ADM = "👮 Adminlar"
 A_PAY = "💳 To'lov kanalini o'zgartirish"
+A_PAYCARD = "💵 To'lov kartasi"
+A_SOM = "💰 So'm balans berish"
+A_TOPUPS = "📥 To'ldirishlar"
+A_GIFTS = "🎁 Gift buyurtmalar"
+A_BTIME = "⏳ Batllar vaqti"
 A_SET = "⚙️ Sozlamalar"
 A_BOOST = "⚡ Boost berish"
 A_WD = "💸 So'rovlar"
@@ -99,10 +107,12 @@ def main_menu(admin=False):
     if config.WEBAPP_URL:
         rows.append([rb(BTN_APP, SUCCESS, web_app=config.WEBAPP_URL)])
     rows.extend([
+        [rb(BTN_TOPUP, DANGER), rb(BTN_GIFT, SUCCESS)],
         [rb(BTN_CAB, PRIMARY), rb(BTN_BAL, SUCCESS)],
+        [rb(BTN_CONTEST, SUCCESS), rb(BTN_BTIME, PRIMARY)],
         [rb(BTN_RATE, SUCCESS), rb(BTN_TOP, PRIMARY)],
         [rb(BTN_PAY, PRIMARY), rb(BTN_ABOUT, PRIMARY)],
-        [rb(BTN_CONTEST, SUCCESS), rb(BTN_RANDOM, PRIMARY)],
+        [rb(BTN_RANDOM, PRIMARY)],
     ])
     if admin:
         rows.append([rb(BTN_ADMIN, DANGER)])
@@ -112,10 +122,12 @@ def main_menu(admin=False):
 def admin_menu():
     return ReplyKeyboardMarkup(resize_keyboard=True, keyboard=[
         [rb(A_STATS, PRIMARY), rb(A_BC, SUCCESS)],
+        [rb(A_TOPUPS, DANGER), rb(A_GIFTS, SUCCESS)],
+        [rb(A_SOM, SUCCESS), rb(A_PAYCARD, PRIMARY)],
+        [rb(A_BTIME, PRIMARY), rb(A_WD, PRIMARY)],
         [rb(A_CH, PRIMARY), rb(A_ADM, PRIMARY)],
         [rb(A_PAY, SUCCESS), rb(A_SET, SUCCESS)],
-        [rb(A_BOOST, PRIMARY), rb(A_WD, PRIMARY)],
-        [rb(A_BAN, DANGER)],
+        [rb(A_BOOST, PRIMARY), rb(A_BAN, DANGER)],
         [rb(A_HOME, DANGER)],
     ])
 
@@ -124,8 +136,9 @@ def contest_menu():
     return markup([
         [ib("🎉 Konkurs yaratish (Botda)", cb="c_new", style=SUCCESS)],
         [ib("🎙 Ovoz Battle (Kanalda #ovozbatl)", cb="c_ovoz_info")],
+        [ib("⚔️ 1 vs 1 Batl yaratish", cb="b_new", style=PRIMARY)],
+        [ib("⏳ Batl vaqtini nazorat qilish", cb="bt_list", style=SUCCESS)],
         [ib("🔥 TOP-10 Batl Kanallar", cb="top_channels")],
-        [ib("⚔️ 1 vs 1 Batl yaratish", cb="b_new")],
     ])
 
 

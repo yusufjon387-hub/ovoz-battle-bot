@@ -10,8 +10,10 @@ from aiogram.types import Message, CallbackQuery
 
 import config
 import db
+import gifts_catalog as gc
 import kb
 import helpers as h
+from handlers import contests
 
 router = Router()
 
@@ -104,13 +106,20 @@ async def stats(m: Message, state: FSMContext):
     today = (await q("SELECT COUNT(*) c FROM users WHERE created_at>=?", (day,)))["c"]
     refs = (await q("SELECT COUNT(*) c FROM referral_log"))["c"]
     stars = (await q("SELECT COALESCE(SUM(stars),0) c FROM users"))["c"]
+    som = (await q("SELECT COALESCE(SUM(som_balance),0) c FROM users"))["c"]
     paid = (await q("SELECT COALESCE(SUM(amount),0) c FROM withdrawals WHERE status='paid'"))["c"]
     pend = (await q("SELECT COUNT(*) c FROM withdrawals WHERE status='pending'"))["c"]
+    tu_pend = (await q("SELECT COUNT(*) c FROM topups WHERE status='pending'"))["c"]
+    g_pend = (await q("SELECT COUNT(*) c FROM gift_orders WHERE status='pending'"))["c"]
+    g_del = (await q("SELECT COUNT(*) c FROM gift_orders WHERE status='delivered'"))["c"]
     bt = (await q("SELECT COUNT(*) c FROM battles"))["c"]
     ct = (await q("SELECT COUNT(*) c FROM contests"))["c"]
     await m.answer(f"📊 <b>Statistika</b>\n\n👥 Foydalanuvchilar: <b>{users}</b> (24 soatda: +{today})\n"
                    f"🔗 Takliflar: <b>{refs}</b>\n⭐ Balanslardagi Stars: <b>{stars}</b>\n"
-                   f"✅ To'langan Stars: <b>{paid}</b>\n⏳ Kutilayotgan so'rovlar: <b>{pend}</b>\n"
+                   f"💵 Balanslardagi So'm: <b>{gc.fmt_som(som)} so'm</b>\n"
+                   f"✅ To'langan Stars: <b>{paid}</b>\n⏳ Kutilayotgan yechishlar: <b>{pend}</b>\n"
+                   f"📥 Kutilayotgan to'ldirishlar: <b>{tu_pend}</b>\n"
+                   f"🎁 Giftlar: <b>{g_del}</b> yuborilgan / <b>{g_pend}</b> kutilmoqda\n"
                    f"🎙 Batllar: <b>{bt}</b>\n🎉 Konkurslar: <b>{ct}</b>")
 
 
@@ -211,6 +220,24 @@ async def pay(m: Message, state: FSMContext):
     await prompt(m, state, "pay_ch", f"💳 Hozirgi to'lov kanali: <b>{h.esc(cur)}</b>\n\nYangi @username ni yuboring:")
 
 
+@router.message(F.text.in_(kb.both(kb.A_PAYCARD)))
+async def paycard(m: Message, state: FSMContext):
+    cur = (await db.get_setting("pay_card")) or "o'rnatilmagan"
+    await prompt(m, state, "pay_card", f"💵 Hozirgi to'lov kartasi/rekviziti:\n<code>{h.esc(cur)}</code>\n\nYangi karta raqami va egasini yuboring:")
+
+
+@router.message(F.text.in_(kb.both(kb.A_SOM)))
+async def give_som(m: Message, state: FSMContext):
+    await prompt(m, state, "som_add", "💰 Yuboring: <code>USER_ID SUMMA</code>\nMasalan: <code>123456789 25000</code>\nAyirish uchun manfiy yozing: <code>123456789 -5000</code>")
+
+
+@router.message(F.text.in_(kb.both(kb.A_BTIME)))
+async def admin_btime(m: Message, state: FSMContext):
+    await state.clear()
+    text, mk = await contests.battle_time_list_view(m.from_user.id)
+    await m.answer(text, reply_markup=mk)
+
+
 @router.message(F.text.in_(kb.both(kb.A_BOOST)))
 async def boost(m: Message, state: FSMContext):
     await prompt(m, state, "boost", "⚡ Yuboring: <code>USER_ID STARS KUN</code>\nMasalan: <code>123456789 3 7</code> — "
@@ -307,6 +334,31 @@ async def process_input(m: Message, state: FSMContext, bot: Bot):
         await state.clear()
         return await m.answer("✅ To'lov kanali yangilandi.")
 
+    if act == "pay_card":
+        await db.set_setting("pay_card", text)
+        await state.clear()
+        return await m.answer("✅ To'lov kartasi yangilandi.")
+
+    if act == "som_add":
+        p = text.split()
+        if len(p) != 2 or not p[0].isdigit() or not p[1].lstrip("-").isdigit():
+            return await m.answer("❗ Format: <code>USER_ID SUMMA</code>", reply_markup=cancel_mk())
+        uid, amt = int(p[0]), int(p[1])
+        u = await db.get_user(uid)
+        if not u:
+            return await m.answer("❌ Bunday foydalanuvchi bazada yo'q.", reply_markup=cancel_mk())
+        new_bal = max(0, int(u["som_balance"]) + amt)
+        await db.execute("UPDATE users SET som_balance=? WHERE id=?", (new_bal, uid))
+        await state.clear()
+        try:
+            if amt >= 0:
+                await bot.send_message(uid, f"💵 <b>Hisobingiz to'ldirildi!</b>\n\n➕ +{gc.fmt_som(amt)} so'm\n💰 Joriy balans: <b>{gc.fmt_som(new_bal)} so'm</b>")
+            else:
+                await bot.send_message(uid, f"💵 <b>Hisobingiz yangilandi.</b>\n\n💰 Joriy balans: <b>{gc.fmt_som(new_bal)} so'm</b>")
+        except Exception:
+            pass
+        return await m.answer(f"✅ Yangi balans: <b>{gc.fmt_som(new_bal)} so'm</b>.")
+
     if act and act.startswith("set:"):
         if not text.isdigit() or int(text) < 1:
             return await m.answer("❗ Musbat son yuboring.", reply_markup=cancel_mk())
@@ -384,6 +436,124 @@ async def wd_decide(cb: CallbackQuery, bot: Bot):
         label, msg = "❌ Rad etildi", f"❌ <b>So'rovingiz rad etildi.</b>\n\n⭐ {w['amount']} Stars balansingizga qaytarildi (#{w['id']})."
     try:
         await bot.send_message(w["user_id"], msg)
+    except Exception:
+        pass
+    await h.safe_edit(cb.message, cb.message.html_text + f"\n\n<b>{label}</b>")
+    await cb.answer(label)
+
+
+# ---------- hisob to'ldirish so'rovlari ----------
+@router.message(F.text.in_(kb.both(kb.A_TOPUPS)))
+async def topup_list(m: Message, state: FSMContext):
+    await state.clear()
+    rows = await db.fetchall("SELECT * FROM topups WHERE status='pending' ORDER BY id LIMIT 10")
+    if not rows:
+        return await m.answer("✅ Kutilayotgan to'ldirish so'rovlari yo'q.")
+    for t in rows:
+        u = await db.get_user(t["user_id"])
+        mk = kb.markup([[kb.ib("✅ Tasdiqlash", cb=f"tu_ok:{t['id']}", style=kb.SUCCESS),
+                         kb.ib("❌ Rad etish", cb=f"tu_no:{t['id']}", style=kb.DANGER)]])
+        caption = (
+            f"📥 <b>To'ldirish #{t['id']}</b>\n👤 {h.user_link(t['user_id'], u['full_name'] if u else '')}\n"
+            f"🆔 <code>{t['user_id']}</code>\n💵 <b>{gc.fmt_som(t['amount'])} so'm</b>"
+            + (f"\n💬 {h.esc(t['note'])}" if t["note"] else "")
+        )
+        if t["proof_file_id"]:
+            try:
+                await m.answer_photo(t["proof_file_id"], caption=caption, reply_markup=mk)
+                continue
+            except Exception:
+                pass
+        await m.answer(caption, reply_markup=mk)
+
+
+@router.callback_query(F.data.startswith("tu_ok:") | F.data.startswith("tu_no:"))
+async def topup_decide(cb: CallbackQuery, bot: Bot):
+    act, tid_s = cb.data.split(":")
+    tid = int(tid_s)
+    t = await db.fetchone("SELECT * FROM topups WHERE id=?", (tid,))
+    if not t or t["status"] != "pending":
+        return await cb.answer("Bu so'rov allaqachon ko'rib chiqilgan.", show_alert=True)
+    if act == "tu_ok":
+        await db.execute("UPDATE topups SET status='approved' WHERE id=?", (tid,))
+        await db.execute("UPDATE users SET som_balance=som_balance+? WHERE id=?", (t["amount"], t["user_id"]))
+        u = await db.get_user(t["user_id"])
+        label = "✅ Tasdiqlandi"
+        msg = (
+            f"✅ <b>Hisob to'ldirish tasdiqlandi! (#{tid})</b>\n\n"
+            f"➕ <b>+{gc.fmt_som(t['amount'])} so'm</b>\n"
+            f"💵 Joriy hisobingiz: <b>{gc.fmt_som(u['som_balance'] if u else t['amount'])} so'm</b>"
+        )
+    else:
+        await db.execute("UPDATE topups SET status='rejected' WHERE id=?", (tid,))
+        label = "❌ Rad etildi"
+        msg = f"❌ <b>Hisob to'ldirish so'rovingiz (#{tid}) rad etildi.</b>"
+    try:
+        await bot.send_message(t["user_id"], msg)
+    except Exception:
+        pass
+    if cb.message.caption is not None:
+        try:
+            await cb.message.edit_caption(caption=cb.message.caption + f"\n\n{label}")
+        except Exception:
+            pass
+    else:
+        await h.safe_edit(cb.message, cb.message.html_text + f"\n\n<b>{label}</b>")
+    await cb.answer(label)
+
+
+# ---------- gift buyurtmalar ----------
+@router.message(F.text.in_(kb.both(kb.A_GIFTS)))
+async def gift_orders_list(m: Message, state: FSMContext):
+    await state.clear()
+    rows = await db.fetchall("SELECT * FROM gift_orders WHERE status='pending' ORDER BY id LIMIT 10")
+    if not rows:
+        return await m.answer("✅ Kutilayotgan Gift buyurtmalari yo'q.")
+    for g in rows:
+        u = await db.get_user(g["user_id"])
+        mk = kb.markup([[kb.ib("✅ Yuborildi", cb=f"gift_ok:{g['id']}", style=kb.SUCCESS),
+                         kb.ib("❌ Bekor (qaytarish)", cb=f"gift_no:{g['id']}", style=kb.DANGER)]])
+        await m.answer(
+            f"🎁 <b>Gift buyurtma #{g['id']}</b>\n"
+            f"🎁 {g['gift_emoji']} ({g['gift_stars']} ⭐) — <b>{gc.fmt_som(g['price_som'])} so'm</b>\n"
+            f"👤 Xaridor: {h.user_link(g['user_id'], u['full_name'] if u else '')}\n"
+            f"🎯 Kimga: <code>{h.esc(g['target'])}</code>"
+            + (f"\n💬 {h.esc(g['note'])}" if g["note"] else ""),
+            reply_markup=mk,
+        )
+
+
+@router.callback_query(F.data.startswith("gift_ok:") | F.data.startswith("gift_no:"))
+async def gift_decide(cb: CallbackQuery, bot: Bot):
+    act, oid_s = cb.data.split(":")
+    oid = int(oid_s)
+    g = await db.fetchone("SELECT * FROM gift_orders WHERE id=?", (oid,))
+    if not g or g["status"] != "pending":
+        return await cb.answer("Bu buyurtma allaqachon ko'rib chiqilgan.", show_alert=True)
+    u = await db.get_user(g["user_id"])
+    if act == "gift_ok":
+        await db.execute("UPDATE gift_orders SET status='delivered' WHERE id=?", (oid,))
+        label = "✅ Yuborildi"
+        msg = f"✅ <b>Gift buyurtmangiz yuborildi! (#{oid})</b>\n\n🎁 {g['gift_emoji']} ({g['gift_stars']} ⭐) → <code>{h.esc(g['target'])}</code>"
+        pay_ch = (await db.get_setting("pay_channel") or "").strip()
+        if pay_ch:
+            try:
+                await bot.send_message(
+                    pay_ch,
+                    f"🎁 <b>Gift yetkazildi! (#{oid})</b>\n\n"
+                    f"🎁 {g['gift_emoji']} ({g['gift_stars']} ⭐)\n"
+                    f"👤 Xaridor: {h.esc(u['full_name'] if u else '')}\n"
+                    f"🎯 Qabul qiluvchi: <code>{h.esc(g['target'])}</code>",
+                )
+            except Exception:
+                pass
+    else:
+        await db.execute("UPDATE gift_orders SET status='cancelled' WHERE id=?", (oid,))
+        await db.execute("UPDATE users SET som_balance=som_balance+? WHERE id=?", (g["price_som"], g["user_id"]))
+        label = "❌ Bekor qilindi"
+        msg = f"❌ <b>Gift buyurtmangiz (#{oid}) bekor qilindi.</b>\n\n💵 {gc.fmt_som(g['price_som'])} so'm hisobingizga qaytarildi."
+    try:
+        await bot.send_message(g["user_id"], msg)
     except Exception:
         pass
     await h.safe_edit(cb.message, cb.message.html_text + f"\n\n<b>{label}</b>")

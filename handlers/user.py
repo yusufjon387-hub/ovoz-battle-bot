@@ -10,21 +10,33 @@ from aiogram.types import Message, CallbackQuery
 import db
 import kb
 import config
+import gifts_catalog as gc
 import helpers as h
 from handlers import contests
 
 router = Router()
 
-WELCOME = (
-    "👋 <b>Assalomu alaykum! Botga xush kelibsiz!</b>\n\n"
-    "✨ <b>Bu bot orqali siz:</b>\n"
-    "• Do'stlaringizni taklif qilib ⭐ <b>Telegram Stars</b> yig'ishingiz va yechib olishingiz;\n"
-    "• O'zingizning kanalingiz uchun <b>Konkurslar</b> yaratishingiz;\n"
-    "• 🎙 <b>Ovoz Battle</b> musobaqalarini o'tkazishingiz mumkin!\n\n"
-    "🚀 Zamonaviy <b>Web Ilova</b> (Mini App) ham mavjud — menyudagi <b>«Web Ilova»</b> tugmasini bosing!\n\n"
-    "👇 Quyidagi menyudan foydalaning:"
-)
 LINE = "━━━━━━━━━━━━━━━━━━"
+
+
+async def build_welcome(uid: int) -> str:
+    u = await db.get_user(uid)
+    som = gc.fmt_som(u["som_balance"] if u else 0)
+    stars = u["stars"] if u else 0
+    pay_ch = (await db.get_setting("pay_channel") or "").strip()
+    ch_line = f"{pay_ch} orqali buyurtmalar va to'lovlarni kuzatishingiz mumkin" if pay_ch else "Barcha xizmatlar bitta botda jamlangan"
+    return (
+        "<blockquote>👋 <b>Eng tezkor va ishonchli xizmatlardan foydalaning!</b></blockquote>\n"
+        f"<blockquote>🆔 <b>ID:</b> <code>{uid}</code>\n"
+        f"💵 <b>Hisobingiz:</b> {som} so'm\n"
+        f"⭐ <b>Stars:</b> {stars} Stars</blockquote>\n"
+        f"<blockquote>📢 {h.esc(ch_line)}</blockquote>\n\n"
+        "✨ <b>Bot imkoniyatlari:</b>\n"
+        "• 🎁 Telegram Gift sotib olish (2 500 so'mdan);\n"
+        "• ⭐ Do'stlarni taklif qilib Stars yig'ish;\n"
+        "• 🎙 Ovoz Battle va 🎉 Konkurslar + ⏳ Vaqt nazorati;\n"
+        "• 🚀 Zamonaviy Web Ilova (Mini App)."
+    )
 
 
 @router.message(CommandStart())
@@ -37,7 +49,7 @@ async def start(m: Message, state: FSMContext, command: CommandObject, bot: Bot)
     mt = re.fullmatch(r"j(\d+)", arg)
     if mt:
         return await contests.join_link(m, bot, int(mt.group(1)))
-    await m.answer(WELCOME, reply_markup=await h.menu_for(m.from_user.id))
+    await m.answer(await build_welcome(m.from_user.id), reply_markup=await h.menu_for(m.from_user.id))
 
 
 @router.message(Command("app"))
@@ -74,7 +86,7 @@ async def check_sub(cb: CallbackQuery, bot: Bot):
         await cb.message.delete()
     except Exception:
         pass
-    await cb.message.answer(WELCOME, reply_markup=await h.menu_for(cb.from_user.id))
+    await cb.message.answer(await build_welcome(cb.from_user.id), reply_markup=await h.menu_for(cb.from_user.id))
     await cb.answer()
 
 
@@ -113,11 +125,17 @@ async def balance(m: Message, state: FSMContext):
     u = await db.get_user(m.from_user.id)
     text = (
         "💰 <b>Balans</b>\n\n"
-        f"👥 <b>Taklif qilinganlar:</b> {u['referrals']}\n\n"
-        f"⭐ <b>Ishlab topilgan Stars:</b> {u['earned']}\n\n"
-        f"💳 <b>Yechib olish mumkin:</b> {u['stars']} Stars"
+        f"💵 <b>So'm hisobingiz:</b> {gc.fmt_som(u['som_balance'])} so'm\n"
+        f"⭐ <b>Yechib olish mumkin:</b> {u['stars']} Stars\n\n"
+        f"👥 <b>Taklif qilinganlar:</b> {u['referrals']}\n"
+        f"🏅 <b>Jami ishlab topilgan:</b> {u['earned']} Stars"
     )
-    await m.answer(text, reply_markup=kb.markup([[kb.ib("💸 Stars yechish", cb="withdraw", style=kb.SUCCESS)]]))
+    mk = kb.markup([
+        [kb.ib("💳 Hisob to'ldirish", cb="go_topup", style=kb.DANGER),
+         kb.ib("🎁 Gift olish", cb="g_shop", style=kb.SUCCESS)],
+        [kb.ib("💸 Stars yechish", cb="withdraw", style=kb.PRIMARY)],
+    ])
+    await m.answer(text, reply_markup=mk)
 
 
 @router.callback_query(F.data == "withdraw")

@@ -15,12 +15,15 @@ CREATE TABLE IF NOT EXISTS users(
  id INTEGER PRIMARY KEY, username TEXT, full_name TEXT,
  referred_by INTEGER, credited INTEGER DEFAULT 0,
  stars INTEGER DEFAULT 0, earned INTEGER DEFAULT 0, referrals INTEGER DEFAULT 0,
+ som_balance INTEGER DEFAULT 0,
  boost_value INTEGER DEFAULT 0, boost_until INTEGER DEFAULT 0,
  banned INTEGER DEFAULT 0, created_at INTEGER);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS channels(id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER UNIQUE, title TEXT, username TEXT, link TEXT);
 CREATE TABLE IF NOT EXISTS admins(user_id INTEGER PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS withdrawals(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, amount INTEGER, status TEXT DEFAULT 'pending', created_at INTEGER);
+CREATE TABLE IF NOT EXISTS topups(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, amount INTEGER, proof_file_id TEXT, note TEXT, status TEXT DEFAULT 'pending', created_at INTEGER);
+CREATE TABLE IF NOT EXISTS gift_orders(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, target TEXT, gift_key TEXT, gift_emoji TEXT, gift_stars INTEGER, price_som INTEGER, note TEXT, status TEXT DEFAULT 'pending', created_at INTEGER);
 CREATE TABLE IF NOT EXISTS referral_log(id INTEGER PRIMARY KEY AUTOINCREMENT, referrer INTEGER, referred INTEGER, reward INTEGER, ts INTEGER);
 CREATE TABLE IF NOT EXISTS bot_channels(chat_id INTEGER PRIMARY KEY, title TEXT, username TEXT);
 CREATE TABLE IF NOT EXISTS battles(id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER, message_id INTEGER, name1 TEXT, name2 TEXT, v1 INTEGER DEFAULT 0, v2 INTEGER DEFAULT 0, ends_at INTEGER, status TEXT DEFAULT 'active', creator INTEGER DEFAULT 0, created_at INTEGER, title TEXT, max_part INTEGER DEFAULT 50, body TEXT);
@@ -39,12 +42,15 @@ CREATE TABLE IF NOT EXISTS users(
  id BIGINT PRIMARY KEY, username TEXT, full_name TEXT,
  referred_by BIGINT, credited INTEGER DEFAULT 0,
  stars INTEGER DEFAULT 0, earned INTEGER DEFAULT 0, referrals INTEGER DEFAULT 0,
+ som_balance INTEGER DEFAULT 0,
  boost_value INTEGER DEFAULT 0, boost_until BIGINT DEFAULT 0,
  banned INTEGER DEFAULT 0, created_at BIGINT);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS channels(id SERIAL PRIMARY KEY, chat_id BIGINT UNIQUE, title TEXT, username TEXT, link TEXT);
 CREATE TABLE IF NOT EXISTS admins(user_id BIGINT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS withdrawals(id SERIAL PRIMARY KEY, user_id BIGINT, amount INTEGER, status TEXT DEFAULT 'pending', created_at BIGINT);
+CREATE TABLE IF NOT EXISTS topups(id SERIAL PRIMARY KEY, user_id BIGINT, amount INTEGER, proof_file_id TEXT, note TEXT, status TEXT DEFAULT 'pending', created_at BIGINT);
+CREATE TABLE IF NOT EXISTS gift_orders(id SERIAL PRIMARY KEY, user_id BIGINT, target TEXT, gift_key TEXT, gift_emoji TEXT, gift_stars INTEGER, price_som INTEGER, note TEXT, status TEXT DEFAULT 'pending', created_at BIGINT);
 CREATE TABLE IF NOT EXISTS referral_log(id SERIAL PRIMARY KEY, referrer BIGINT, referred BIGINT, reward INTEGER, ts BIGINT);
 CREATE TABLE IF NOT EXISTS bot_channels(chat_id BIGINT PRIMARY KEY, title TEXT, username TEXT);
 CREATE TABLE IF NOT EXISTS battles(id SERIAL PRIMARY KEY, chat_id BIGINT, message_id BIGINT, name1 TEXT, name2 TEXT, v1 INTEGER DEFAULT 0, v2 INTEGER DEFAULT 0, ends_at BIGINT, status TEXT DEFAULT 'active', creator BIGINT DEFAULT 0, created_at BIGINT, title TEXT, max_part INTEGER DEFAULT 50, body TEXT);
@@ -63,9 +69,10 @@ DEFAULTS = {
     "min_withdraw": "15",
     "battle_hours": "24",
     "pay_channel": "",
+    "pay_card": "",
 }
 
-_SERIAL_TABLES = {"channels", "withdrawals", "referral_log", "battles", "contests"}
+_SERIAL_TABLES = {"channels", "withdrawals", "topups", "gift_orders", "referral_log", "battles", "contests"}
 _ALLOWED_PG_QUERY = {
     "sslmode",
     "sslcert",
@@ -163,6 +170,9 @@ async def init():
         )
         async with _pool.acquire() as conn:
             await conn.execute(PG_SCHEMA)
+            await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS som_balance INTEGER DEFAULT 0")
+            await conn.execute("CREATE INDEX IF NOT EXISTS idx_topups_status ON topups(status)")
+            await conn.execute("CREATE INDEX IF NOT EXISTS idx_gifts_status ON gift_orders(status, user_id)")
         logging.info("Ma'lumotlar bazasi ulandi: PostgreSQL (doimiy saqlash)")
         return
 
@@ -177,6 +187,7 @@ async def init():
     await _db.execute("PRAGMA busy_timeout=5000")
     await _db.executescript(SQLITE_SCHEMA)
     for q in (
+        "ALTER TABLE users ADD COLUMN som_balance INTEGER DEFAULT 0",
         "ALTER TABLE contests ADD COLUMN max_part INTEGER DEFAULT 0",
         "ALTER TABLE contests ADD COLUMN req TEXT DEFAULT '[]'",
         "ALTER TABLE battles ADD COLUMN title TEXT",
