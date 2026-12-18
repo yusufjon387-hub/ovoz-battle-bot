@@ -109,27 +109,30 @@
   }
 
   async function mountPremiumEmojis(root = document) {
+    if (!window.lottie) return;
     const map = (state.data && state.data.emoji_map) || {};
     const nodes = root.querySelectorAll('.pe[data-emoji]:not([data-mounted])');
     nodes.forEach(async (el) => {
-      el.setAttribute('data-mounted', '1');
       const key = (el.getAttribute('data-emoji') || '').replace(/\ufe0f/g, '');
       const eid = map[key];
       if (!eid) return;
+      el.setAttribute('data-mounted', '1');
       const asset = await loadEmojiJson(eid);
-      if (!asset) return;
-      if (asset.kind === 'lottie' && window.lottie) {
-        el.innerHTML = '';
-        window.lottie.loadAnimation({
-          container: el,
-          renderer: 'svg',
-          loop: true,
-          autoplay: true,
-          animationData: asset.data,
-        });
-      } else if (asset.kind === 'webp') {
-        el.innerHTML = `<img src="${asset.url}" alt="${esc(key)}" />`;
-      }
+      if (!asset || !document.contains(el)) return;
+      try {
+        if (asset.kind === 'lottie' && window.lottie) {
+          el.innerHTML = '';
+          window.lottie.loadAnimation({
+            container: el,
+            renderer: 'svg',
+            loop: true,
+            autoplay: true,
+            animationData: JSON.parse(JSON.stringify(asset.data)),
+          });
+        } else if (asset.kind === 'webp') {
+          el.innerHTML = `<img src="${asset.url}" alt="${esc(key)}" />`;
+        }
+      } catch (_) {}
     });
   }
 

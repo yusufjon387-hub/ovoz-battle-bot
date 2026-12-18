@@ -22,8 +22,13 @@ import helpers as h
 import kb
 from handlers import contests
 
+
 WEBAPP_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "webapp")
-_VALID_STATIC = {"styles.css": "text/css; charset=utf-8", "app.js": "application/javascript; charset=utf-8"}
+_VALID_STATIC = {
+    "styles.css": "text/css; charset=utf-8",
+    "app.js": "application/javascript; charset=utf-8",
+    "lottie.min.js": "application/javascript; charset=utf-8",
+}
 
 _emoji_meta = {}
 _emoji_meta_loaded = False
