@@ -38,6 +38,8 @@ class GuardMiddleware(BaseMiddleware):
         if not is_check:
             miss = await h.missing_channels(bot, user.id)
             if miss:
+                if row["credited"] == 1:
+                    await h.clawback_referral(bot, user.id, miss[0]["title"])
                 if isinstance(event, CallbackQuery):
                     await event.answer("❗ Avval majburiy kanallarga obuna bo'ling va botga /start bosing.",
                                        show_alert=True)

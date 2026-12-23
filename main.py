@@ -16,9 +16,10 @@ from aiogram.webhook.aiohttp_server import SimpleRequestHandler
 
 import config
 import db
+import helpers as h
 import webapp
 from middleware import GuardMiddleware
-from handlers import user, tools, contests, admin, shop
+from handlers import user, tools, contests, admin, shop, auction_nft
 
 STARTED_AT = time.time()
 
@@ -142,12 +143,13 @@ async def main():
     dp.callback_query.outer_middleware(GuardMiddleware())
     dp.include_router(user.router)
     dp.include_router(shop.router)
+    dp.include_router(auction_nft.router)
     dp.include_router(tools.router)
     dp.include_router(contests.router)
     dp.include_router(admin.router)
 
-    allowed = dp.resolve_used_update_types()
-    base_url = config.WEBHOOK_URL or config.RENDER_EXTERNAL_URL
+    allowed = sorted(set(dp.resolve_used_update_types()) | {"chat_member"})
+    base_url = config.WEBHOOK_URL or config.SUGA_URL or config.RENDER_EXTERNAL_URL
     want_webhook = bool(base_url and config.PORT and config.USE_WEBHOOK != "0")
     secret = hashlib.sha256(config.BOT_TOKEN.encode()).hexdigest()[:32] if want_webhook else None
 
@@ -160,6 +162,9 @@ async def main():
 
         tasks.append(asyncio.create_task(contests.scheduler(bot)))
         tasks.append(asyncio.create_task(contests.refresher(bot)))
+        tasks.append(asyncio.create_task(auction_nft.extra_scheduler(bot)))
+        tasks.append(asyncio.create_task(auction_nft.extra_refresher(bot)))
+        tasks.append(asyncio.create_task(h.referral_watcher(bot)))
         tasks.append(asyncio.create_task(keep_alive()))
 
         me = None

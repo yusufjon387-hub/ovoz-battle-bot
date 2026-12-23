@@ -5,14 +5,14 @@ from aiogram import Router, F, Bot
 import re
 from aiogram.filters import CommandStart, Command, CommandObject
 from aiogram.fsm.context import FSMContext
-from aiogram.types import Message, CallbackQuery
+from aiogram.types import Message, CallbackQuery, ChatMemberUpdated
 
 import db
 import kb
 import config
 import gifts_catalog as gc
 import helpers as h
-from handlers import contests
+from handlers import contests, auction_nft
 
 router = Router()
 
@@ -24,19 +24,36 @@ async def build_welcome(uid: int) -> str:
     som = gc.fmt_som(u["som_balance"] if u else 0)
     stars = u["stars"] if u else 0
     pay_ch = (await db.get_setting("pay_channel") or "").strip()
-    ch_line = f"{pay_ch} orqali buyurtmalar va to'lovlarni kuzatishingiz mumkin" if pay_ch else "Barcha xizmatlar bitta botda jamlangan"
+    ch_line = f"{pay_ch} orqali buyurtmalar va to'lovlarni kuzatishingiz mumkin" if pay_ch else f"{config.OFFICIAL_CHANNEL} — rasmiy kanalimiz"
     return (
-        "<blockquote>👋 <b>Eng tezkor va ishonchli xizmatlardan foydalaning!</b></blockquote>\n"
-        f"<blockquote>🆔 <b>ID:</b> <code>{uid}</code>\n"
-        f"💵 <b>Hisobingiz:</b> {som} so'm\n"
-        f"⭐ <b>Stars:</b> {stars} Stars</blockquote>\n"
-        f"<blockquote>📢 {h.esc(ch_line)}</blockquote>\n\n"
-        "✨ <b>Bot imkoniyatlari:</b>\n"
-        "• 🎁 Telegram Gift sotib olish (2 500 so'mdan);\n"
-        "• ⭐ Do'stlarni taklif qilib Stars yig'ish;\n"
-        "• 🎙 Ovoz Battle va 🎉 Konkurslar + ⏳ Vaqt nazorati;\n"
-        "• 🚀 Zamonaviy Web Ilova (Mini App)."
+        f"<blockquote>{h.pe('🏆')} <b>Eng tezkor, sifatli va ishonchli xizmatlardan foydalaning!</b></blockquote>\n"
+        f"<blockquote>{h.pe('👤')} <b>Sizning ID:</b> <code>{uid}</code>\n"
+        f"{h.pe('💵')} <b>So'm hisobingiz:</b> {som} so'm\n"
+        f"{h.pe('⭐')} <b>Stars balansingiz:</b> {stars} Stars</blockquote>\n"
+        f"<blockquote>{h.pe('📢')} {h.esc(ch_line)}</blockquote>\n\n"
+        f"{h.pe('✨')} <b>Bot va Web Ilova imkoniyatlari:</b>\n"
+        f"• {h.pe('🎁')} <b>Do'kon:</b> Gift (3 000+), Stars (11 000+), Premium (+bonus), NFT (80 000+)\n"
+        f"• {h.pe('🔨')} <b>Auksion:</b> Jonli stavkalar va yutuqlar\n"
+        f"• {h.pe('👑')} <b>NFT Batl</b> va {h.pe('🎙')} <b>Ovoz Battle</b> + {h.pe('⏳')} Vaqt nazorati\n"
+        f"• {h.pe('🎉')} <b>Konkurslar</b> va {h.pe('⭐')} Referaldan Stars ishlash\n"
+        f"• {h.pe('🚀')} <b>Web Ilova</b> — hammasi bitta zamonaviy oynada!"
     )
+
+
+@router.chat_member()
+async def on_chat_member(event: ChatMemberUpdated, bot: Bot):
+    """Real-time detection when a user leaves or rejoins a mandatory channel/group."""
+    ch_title = await h.is_mandatory_channel(event.chat.id)
+    if ch_title is None:
+        return
+    uid = event.new_chat_member.user.id
+    h.invalidate_channel_user(uid, event.chat.id)
+    status = event.new_chat_member.status
+    is_member = status in ("creator", "administrator", "member") or (
+        status == "restricted" and getattr(event.new_chat_member, "is_member", False)
+    )
+    if not is_member:
+        await h.clawback_referral(bot, uid, ch_title)
 
 
 @router.message(CommandStart())
@@ -49,6 +66,15 @@ async def start(m: Message, state: FSMContext, command: CommandObject, bot: Bot)
     mt = re.fullmatch(r"j(\d+)", arg)
     if mt:
         return await contests.join_link(m, bot, int(mt.group(1)))
+    mt = re.fullmatch(r"auc(\d+)", arg)
+    if mt:
+        return await auction_nft.start_auc_link(m, int(mt.group(1)))
+    mt = re.fullmatch(r"nv(\d+)_(\d+)", arg)
+    if mt:
+        return await auction_nft.start_nft_vote_link(m, bot, int(mt.group(1)), int(mt.group(2)))
+    mt = re.fullmatch(r"nj(\d+)", arg)
+    if mt:
+        return await auction_nft.start_nft_join_link(m, state, int(mt.group(1)))
     await m.answer(await build_welcome(m.from_user.id), reply_markup=await h.menu_for(m.from_user.id))
 
 
@@ -203,7 +229,8 @@ async def rating_cb(cb: CallbackQuery):
 async def build_top():
     rows = await db.fetchall(
         "SELECT bc.chat_id, bc.title, bc.username, COUNT(b.id) c FROM battles b "
-        "JOIN bot_channels bc ON bc.chat_id=b.chat_id GROUP BY b.chat_id ORDER BY c DESC LIMIT 10")
+        "JOIN bot_channels bc ON bc.chat_id=b.chat_id "
+        "GROUP BY bc.chat_id, bc.title, bc.username ORDER BY c DESC LIMIT 10")
     if rows:
         lines = []
         for i, r in enumerate(rows):
@@ -215,7 +242,7 @@ async def build_top():
         body = "\n".join(lines)
     else:
         body = "<i>Hozircha batl o'tkazgan kanallar yo'q.</i>"
-    text = (f"🔥 <b>TOP-10 ENG KO'P OVOZ BATL O'TKAZGAN KANALLAR</b> 🔥\n\n{LINE}\n{body}\n{LINE}\n\n"
+    text = (f"{h.pe('🔥')} <b>TOP-10 ENG KO'P OVOZ BATL O'TKAZGAN KANALLAR</b> {h.pe('🔥')}\n\n{LINE}\n{body}\n{LINE}\n\n"
             "💡 <i>Kanalingizga botni admin qilib, #ovozbatl deb yozing va reytingda yetakchi bo'ling!</i>")
     return text, kb.markup([[kb.ib("🔄 Yangilash", cb="top_channels")],
                             [kb.ib("👥 Do'st taklif qilganlar", cb="rating")]])
@@ -256,15 +283,16 @@ async def about(m: Message, state: FSMContext):
     reward = await db.get_setting("ref_reward")
     min_w = await db.get_setting("min_withdraw")
     await m.answer(
-        "🟣 <b>Bot haqida</b>\n\n"
-        "✨ <b>Ushbu bot orqali siz:</b>\n"
-        "• Do'stlaringizni taklif qilib ⭐ <b>Telegram Stars</b> yig'ishingiz va yechib olishingiz;\n"
-        "• Kanalingiz uchun <b>Konkurslar</b> yaratishingiz;\n"
-        "• <b>Ovoz Battle</b> musobaqalarini o'tkazishingiz mumkin!\n\n"
-        "⭐ <b>Referal tizimi:</b>\n"
-        f"• Har bir do'st uchun: <b>{reward} Stars</b>\n"
-        f"• Minimal yechib olish: <b>{min_w} Stars</b>\n\n"
-        "Barcha savollar bo'yicha adminga murojaat qilishingiz mumkin.")
+        f"{h.pe('🟣')} <b>Bot haqida</b>\n\n"
+        "<blockquote>✨ <b>Ushbu bot orqali siz:</b>\n"
+        "• ⭐ Do'stlarni taklif qilib Stars ishlashingiz (diqqat: do'st majburiy kanaldan chiqib ketsa Stars qaytariladi);\n"
+        "• 🎁 Gift (3 000+), Stars (11 000+), Premium (+Gift bonus), NFT (80 000+) olishingiz;\n"
+        "• 🔨 Jonli Auksionlarda qatnashishingiz;\n"
+        "• 👑 NFT Batl, 🎙 Ovoz Battle va 🎉 Konkurslar o'tkazishingiz mumkin!</blockquote>\n\n"
+        f"⭐ <b>Referal tizimi:</b> har do'st uchun <b>{reward} Stars</b> (min yechish: <b>{min_w} Stars</b>)\n"
+        f"📢 <b>Rasmiy kanal:</b> {h.esc(config.OFFICIAL_CHANNEL)}\n"
+        f"👤 <b>Bot egasi / Admin:</b> {h.esc(config.BOT_OWNER)}"
+    )
 
 
 # ---------- Konkurs bo'limi ----------

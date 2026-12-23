@@ -23,9 +23,38 @@ class GiftFlow(StatesGroup):
     note = State()
 
 
+class ShopFlow(StatesGroup):
+    target = State()
+    note = State()
+
+
+def shop_menu_kb():
+    return kb.markup([
+        [kb.ib("🎁 Telegram Giftlar (3 000+)", cb="g_shop_list", style=kb.SUCCESS)],
+        [kb.ib("⭐ Telegram Stars (11 000+)", cb="s_cat:stars", style=kb.PRIMARY),
+         kb.ib("😎 Telegram Premium", cb="s_cat:premium", style=kb.SUCCESS)],
+        [kb.ib("💎 NFT Sotib olish (80 000+)", cb="s_cat:nft", style=kb.PRIMARY)],
+        [kb.ib("💳 Hisob to'ldirish", cb="go_topup", style=kb.DANGER),
+         kb.ib("📦 Buyurtmalarim", cb="g_orders", style=kb.PRIMARY)],
+    ])
+
+
+def shop_home_text(u):
+    return (
+        f"{h.pe('🎁')} <b>Rasmiy Do'kon — Gift / Stars / Premium / NFT</b>\n\n"
+        f"{h.pe('💵')} <b>Sizning hisobingiz:</b> {gc.fmt_som(u['som_balance'])} so'm\n\n"
+        "<blockquote>"
+        f"{h.pe('💝')} <b>Giftlar:</b> 3 000 / 5 000 / 10 000 / 18 000 so'm\n"
+        f"{h.pe('⭐')} <b>Stars:</b> 50 ta — 11 000 so'mdan (250 tagacha)\n"
+        f"{h.pe('😎')} <b>Premium:</b> 1/3/6/12 oylik (+ 200⭐ gacha Gift Bonus!)\n"
+        f"{h.pe('💎')} <b>NFT:</b> 80 000 so'mdan boshlanadi"
+        "</blockquote>\n\n"
+        "👇 Kerakli bo'limni tanlang:"
+    )
+
+
 def gift_shop_kb():
     rows = []
-    # 2500 (15⭐), 4500 (25⭐), 9000 (50⭐), 18000 (100⭐)
     pairs = [
         ("heart_15", "bear_15"),
         ("box_25", "rose_25"),
@@ -37,9 +66,7 @@ def gift_shop_kb():
             kb.ib(f"{g1['emoji']} {g1['name']} • {gc.fmt_som(g1['price_som'])}", cb=f"g_pick:{g1['key']}", style=kb.SUCCESS),
             kb.ib(f"{g2['emoji']} {g2['name']} • {gc.fmt_som(g2['price_som'])}", cb=f"g_pick:{g2['key']}", style=kb.SUCCESS),
         ])
-    g_ring = gc.get_gift("ring_100")
-    g_gem = gc.get_gift("gem_100")
-    g_tr = gc.get_gift("trophy_100")
+    g_ring, g_gem, g_tr = gc.get_gift("ring_100"), gc.get_gift("gem_100"), gc.get_gift("trophy_100")
     rows.append([
         kb.ib(f"{g_ring['emoji']} {g_ring['name']} • 18 000", cb=f"g_pick:{g_ring['key']}", style=kb.PRIMARY),
         kb.ib(f"{g_gem['emoji']} {g_gem['name']} • 18 000", cb=f"g_pick:{g_gem['key']}", style=kb.PRIMARY),
@@ -49,20 +76,20 @@ def gift_shop_kb():
     ])
     rows.append([
         kb.ib("💳 Hisob to'ldirish", cb="go_topup", style=kb.DANGER),
-        kb.ib("📦 Buyurtmalarim", cb="g_orders", style=kb.PRIMARY),
+        kb.ib("⬅️ Do'kon menyusi", cb="g_shop", style=kb.PRIMARY),
     ])
     return kb.markup(rows)
 
 
 def gift_shop_text(u):
     return (
-        "🎁 <b>Telegram Gift Do'koni</b>\n\n"
-        f"💵 <b>Sizning hisobingiz:</b> {gc.fmt_som(u['som_balance'])} so'm\n\n"
+        f"{h.pe('🎁')} <b>Telegram Gift Do'koni</b>\n\n"
+        f"{h.pe('💵')} <b>Sizning hisobingiz:</b> {gc.fmt_som(u['som_balance'])} so'm\n\n"
         "<blockquote>"
-        "💝 🧸 <b>15 ⭐ talik Giftlar</b> — <b>2 500 so'm</b>\n"
-        "🎁 🌹 <b>25 ⭐ talik Giftlar</b> — <b>4 500 so'm</b>\n"
-        "🚀 💐 <b>50 ⭐ talik Giftlar</b> — <b>9 000 so'm</b>\n"
-        "💍 💎 🏆 <b>100 ⭐ talik Giftlar</b> — <b>18 000 so'm</b>"
+        f"{h.pe('💝')} {h.pe('🧸')} <b>15 ⭐ Gift</b> — <b>3 000 so'm</b>\n"
+        f"{h.pe('🎁')} {h.pe('🌹')} <b>25 ⭐ Gift</b> — <b>5 000 so'm</b>\n"
+        f"{h.pe('🚀')} {h.pe('💐')} <b>50 ⭐ Gift</b> — <b>10 000 so'm</b>\n"
+        f"{h.pe('💍')} {h.pe('💎')} {h.pe('🏆')} <b>100 ⭐ Gift</b> — <b>18 000 so'm</b>"
         "</blockquote>\n\n"
         "👇 Sotib olish uchun kerakli Gift ustiga bosing:"
     )
@@ -72,40 +99,159 @@ def gift_shop_text(u):
 async def gift_shop(m: Message, state: FSMContext):
     await state.clear()
     u = await db.get_user(m.from_user.id)
-    await m.answer(gift_shop_text(u), reply_markup=gift_shop_kb())
+    await m.answer(shop_home_text(u), reply_markup=shop_menu_kb())
 
 
 @router.callback_query(F.data == "g_shop")
 async def gift_shop_cb(cb: CallbackQuery, state: FSMContext):
     await state.clear()
     u = await db.get_user(cb.from_user.id)
+    await h.safe_edit(cb.message, shop_home_text(u), shop_menu_kb())
+    await cb.answer()
+
+
+@router.callback_query(F.data == "g_shop_list")
+async def gift_shop_list_cb(cb: CallbackQuery, state: FSMContext):
+    await state.clear()
+    u = await db.get_user(cb.from_user.id)
     await h.safe_edit(cb.message, gift_shop_text(u), gift_shop_kb())
     await cb.answer()
 
 
+@router.callback_query(F.data.startswith("s_cat:"))
+async def shop_category_cb(cb: CallbackQuery, state: FSMContext):
+    await state.clear()
+    cat = cb.data.split(":", 1)[1]
+    u = await db.get_user(cb.from_user.id)
+    if cat == "stars":
+        items = gc.STARS_PACKS
+        title = f"{h.pe('⭐')} <b>Telegram Stars Sotib olish</b>"
+        lines = [f"{h.pe('⭐')} <b>{x['name']}</b> — <b>{gc.fmt_som(x['price_som'])} so'm</b>" for x in items]
+    elif cat == "premium":
+        items = gc.PREMIUM_PACKS
+        title = f"{h.pe('😎')} <b>Telegram Premium (+ Gift Bonus!)</b>"
+        lines = [f"{h.pe('😎')} <b>{x['name']}</b> — <b>{gc.fmt_som(x['price_som'])} so'm</b>\n   └ 🎁 <i>{x['bonus']}</i>" for x in items]
+    else:
+        items = gc.NFT_PACKS
+        title = f"{h.pe('💎')} <b>NFT Sotib olish (80 000 so'mdan)</b>"
+        lines = [f"{h.pe(x['emoji'])} <b>{x['name']}</b> — <b>{gc.fmt_som(x['price_som'])} so'm</b> ({x['bonus']})" for x in items]
+
+    rows = [[kb.ib(f"{x['emoji']} {x['name']} • {gc.fmt_som(x['price_som'])} so'm", cb=f"s_pick:{x['key']}", style=kb.SUCCESS)] for x in items]
+    rows.append([kb.ib("💳 Hisob to'ldirish", cb="go_topup", style=kb.DANGER), kb.ib("⬅️ Orqaga", cb="g_shop", style=kb.PRIMARY)])
+    text = (
+        f"{title}\n\n"
+        f"{h.pe('💵')} <b>Hisobingiz:</b> {gc.fmt_som(u['som_balance'])} so'm\n\n"
+        "<blockquote>" + "\n".join(lines) + "</blockquote>\n\n"
+        "👇 Sotib olish uchun tanlang:"
+    )
+    await h.safe_edit(cb.message, text, kb.markup(rows))
+    await cb.answer()
+
+
+@router.callback_query(F.data.startswith("s_pick:"))
+async def pick_shop_item(cb: CallbackQuery, state: FSMContext):
+    key = cb.data.split(":", 1)[1]
+    item = gc.get_shop_item(key)
+    if not item:
+        return await cb.answer("Mahsulot topilmadi.", show_alert=True)
+    u = await db.get_user(cb.from_user.id)
+    if u["som_balance"] < item["price_som"]:
+        return await cb.answer(
+            f"❗ Hisobingizda mablag' yetarli emas!\nKerak: {gc.fmt_som(item['price_som'])} so'm\n"
+            f"Sizda: {gc.fmt_som(u['som_balance'])} so'm",
+            show_alert=True,
+        )
+    await state.clear()
+    await state.set_state(ShopFlow.target)
+    await state.update_data(item_key=key)
+    mk = kb.markup([
+        [kb.ib("👤 O'zimga olish", cb="s_self", style=kb.SUCCESS)],
+        [kb.ib("❌ Bekor qilish", cb="cancel", style=kb.DANGER)],
+    ])
+    await cb.message.answer(
+        f"{h.pe(item['emoji'])} <b>{h.esc(item['name'])}</b>\n"
+        + (f"🎁 <b>Bonus:</b> {h.esc(item['bonus'])}\n" if item.get("bonus") else "")
+        + f"💵 <b>Narxi:</b> {gc.fmt_som(item['price_som'])} so'm\n\n"
+        "🎯 Kimga tushirilsin? <b>«O'zimga olish»</b> tugmasini bosing yoki <code>@username</code> yuboring:",
+        reply_markup=mk,
+    )
+    await cb.answer()
+
+
+@router.callback_query(ShopFlow.target, F.data == "s_self")
+async def shop_self(cb: CallbackQuery, state: FSMContext):
+    target = f"@{cb.from_user.username}" if cb.from_user.username else str(cb.from_user.id)
+    await state.update_data(target=target)
+    await state.set_state(ShopFlow.note)
+    mk = kb.markup([
+        [kb.ib("⏭ Izohsiz tasdiqlash", cb="s_skip_note", style=kb.SUCCESS)],
+        [kb.ib("❌ Bekor qilish", cb="cancel", style=kb.DANGER)],
+    ])
+    await cb.message.answer("💬 Qo'shimcha izoh (masalan, qaysi NFT kerakligi) yozing yoki tugmani bosing:", reply_markup=mk)
+    await cb.answer()
+
+
+@router.message(ShopFlow.target, F.text)
+async def shop_target_text(m: Message, state: FSMContext):
+    raw = m.text.strip()
+    if not raw:
+        return await m.answer("❗ @username yoki ID yuboring.", reply_markup=kb.cancel_kb())
+    if not raw.isdigit() and not raw.startswith("@"):
+        raw = "@" + raw
+    await state.update_data(target=raw)
+    await state.set_state(ShopFlow.note)
+    mk = kb.markup([
+        [kb.ib("⏭ Izohsiz tasdiqlash", cb="s_skip_note", style=kb.SUCCESS)],
+        [kb.ib("❌ Bekor qilish", cb="cancel", style=kb.DANGER)],
+    ])
+    await m.answer(f"🎯 Qabul qiluvchi: <code>{h.esc(raw)}</code>\n\n💬 Qo'shimcha izoh yozing yoki tugmani bosing:", reply_markup=mk)
+
+
+async def _finish_shop_purchase(uid: int, state: FSMContext, bot: Bot, reply_fn, note: str):
+    d = await state.get_data()
+    await state.clear()
+    u = await db.get_user(uid)
+    ok, msg_or_st, oid = await gc.purchase_shop_item(bot, u, d["item_key"], d["target"], note)
+    if not ok:
+        return await reply_fn(f"❗ {msg_or_st}", reply_markup=await h.menu_for(uid))
+    item = gc.get_shop_item(d["item_key"])
+    await reply_fn(
+        f"✅ <b>Buyurtmangiz qabul qilindi! (#{oid})</b>\n\n"
+        f"{h.pe(item['emoji'])} <b>{h.esc(item['name'])}</b>\n"
+        + (f"🎁 Bonus: <b>{h.esc(item['bonus'])}</b>\n" if item.get("bonus") else "")
+        + f"💵 Yechildi: <b>{gc.fmt_som(item['price_som'])} so'm</b>\n"
+        f"🎯 Qabul qiluvchi: <code>{h.esc(d['target'])}</code>\n\n"
+        "⏳ Adminlar tez orada bajarib tasdiqlashadi!",
+        reply_markup=await h.menu_for(uid),
+    )
+
+
+@router.callback_query(ShopFlow.note, F.data == "s_skip_note")
+async def shop_skip_note(cb: CallbackQuery, state: FSMContext, bot: Bot):
+    await _finish_shop_purchase(cb.from_user.id, state, bot, cb.message.answer, "")
+    await cb.answer()
+
+
+@router.message(ShopFlow.note, F.text)
+async def shop_with_note(m: Message, state: FSMContext, bot: Bot):
+    await _finish_shop_purchase(m.from_user.id, state, bot, m.answer, m.text.strip())
+
+
 @router.callback_query(F.data == "g_orders")
 async def my_gift_orders(cb: CallbackQuery):
-    rows = await db.fetchall(
-        "SELECT * FROM gift_orders WHERE user_id=? ORDER BY id DESC LIMIT 10",
-        (cb.from_user.id,),
-    )
-    if not rows:
-        await cb.answer("📦 Sizda hali Gift buyurtmalari yo'q.", show_alert=True)
+    g_rows = await db.fetchall("SELECT * FROM gift_orders WHERE user_id=? ORDER BY id DESC LIMIT 6", (cb.from_user.id,))
+    s_rows = await db.fetchall("SELECT * FROM shop_orders WHERE user_id=? ORDER BY id DESC LIMIT 6", (cb.from_user.id,))
+    if not g_rows and not s_rows:
+        await cb.answer("📦 Sizda hali buyurtmalar yo'q.", show_alert=True)
         return
-    status_map = {
-        "pending": "⏳ Kutilmoqda",
-        "delivered": "✅ Yuborildi",
-        "cancelled": "❌ Bekor qilindi",
-    }
+    status_map = {"pending": "⏳ Kutilmoqda", "delivered": "✅ Bajarildi", "cancelled": "❌ Bekor"}
     lines = []
-    for r in rows:
-        st = status_map.get(r["status"], r["status"])
-        lines.append(
-            f"• <b>#{r['id']}</b> {r['gift_emoji']} ({r['gift_stars']}⭐) — "
-            f"{gc.fmt_som(r['price_som'])} so'm → <code>{h.esc(r['target'])}</code> | {st}"
-        )
+    for r in g_rows:
+        lines.append(f"• <b>Gift #{r['id']}</b> {r['gift_emoji']} ({r['gift_stars']}⭐) — {gc.fmt_som(r['price_som'])} so'm | {status_map.get(r['status'], r['status'])}")
+    for r in s_rows:
+        lines.append(f"• <b>Buyurtma #{r['id']}</b> {h.esc(r['title'])} — {gc.fmt_som(r['price_som'])} so'm | {status_map.get(r['status'], r['status'])}")
     mk = kb.markup([[kb.ib("⬅️ Do'konga qaytish", cb="g_shop", style=kb.PRIMARY)]])
-    await h.safe_edit(cb.message, "📦 <b>Oxirgi Gift buyurtmalaringiz</b>\n\n" + "\n".join(lines), mk)
+    await h.safe_edit(cb.message, "📦 <b>Oxirgi buyurtmalaringiz</b>\n\n" + "\n".join(lines), mk)
     await cb.answer()
 
 
@@ -212,10 +358,10 @@ async def gift_with_note(m: Message, state: FSMContext, bot: Bot):
 # ================= HISOB TO'LDIRISH =================
 def topup_kb():
     return kb.markup([
-        [kb.ib("2 500 so'm", cb="tu_amt:2500", style=kb.SUCCESS), kb.ib("4 500 so'm", cb="tu_amt:4500", style=kb.SUCCESS)],
-        [kb.ib("9 000 so'm", cb="tu_amt:9000", style=kb.PRIMARY), kb.ib("18 000 so'm", cb="tu_amt:18000", style=kb.PRIMARY)],
-        [kb.ib("50 000 so'm", cb="tu_amt:50000", style=kb.PRIMARY), kb.ib("✏️ Boshqa summa", cb="tu_custom")],
-        [kb.ib("❌ Bekor qilish", cb="cancel", style=kb.DANGER)],
+        [kb.ib("3 000 so'm", cb="tu_amt:3000", style=kb.SUCCESS), kb.ib("5 000 so'm", cb="tu_amt:5000", style=kb.SUCCESS)],
+        [kb.ib("11 000 so'm", cb="tu_amt:11000", style=kb.PRIMARY), kb.ib("18 000 so'm", cb="tu_amt:18000", style=kb.PRIMARY)],
+        [kb.ib("50 000 so'm", cb="tu_amt:50000", style=kb.PRIMARY), kb.ib("80 000 so'm", cb="tu_amt:80000", style=kb.SUCCESS)],
+        [kb.ib("✏️ Boshqa summa", cb="tu_custom"), kb.ib("❌ Bekor qilish", cb="cancel", style=kb.DANGER)],
     ])
 
 
@@ -224,8 +370,8 @@ async def start_topup_prompt(uid: int, send_fn, state: FSMContext):
     u = await db.get_user(uid)
     card = (await db.get_setting("pay_card") or "").strip() or "Hali karta sozlanmagan — adminga murojaat qiling."
     await send_fn(
-        "💳 <b>Hisobni to'ldirish</b>\n\n"
-        f"💵 <b>Joriy hisobingiz:</b> {gc.fmt_som(u['som_balance'])} so'm\n\n"
+        f"{h.pe('💳')} <b>Hisobni to'ldirish</b>\n\n"
+        f"{h.pe('💵')} <b>Joriy hisobingiz:</b> {gc.fmt_som(u['som_balance'])} so'm\n\n"
         f"<blockquote>💳 <b>To'lov rekviziti:</b>\n<code>{h.esc(card)}</code></blockquote>\n\n"
         "👇 To'ldirmoqchi bo'lgan summani tanlang:",
         reply_markup=topup_kb(),

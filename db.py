@@ -24,6 +24,12 @@ CREATE TABLE IF NOT EXISTS admins(user_id INTEGER PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS withdrawals(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, amount INTEGER, status TEXT DEFAULT 'pending', created_at INTEGER);
 CREATE TABLE IF NOT EXISTS topups(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, amount INTEGER, proof_file_id TEXT, note TEXT, status TEXT DEFAULT 'pending', created_at INTEGER);
 CREATE TABLE IF NOT EXISTS gift_orders(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, target TEXT, gift_key TEXT, gift_emoji TEXT, gift_stars INTEGER, price_som INTEGER, note TEXT, status TEXT DEFAULT 'pending', created_at INTEGER);
+CREATE TABLE IF NOT EXISTS shop_orders(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, category TEXT, item_key TEXT, title TEXT, target TEXT, price_som INTEGER, bonus_text TEXT DEFAULT '', note TEXT DEFAULT '', status TEXT DEFAULT 'pending', created_at INTEGER);
+CREATE TABLE IF NOT EXISTS auctions(id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER DEFAULT 0, message_id INTEGER DEFAULT 0, title TEXT, item_desc TEXT DEFAULT '', currency TEXT DEFAULT 'som', start_price INTEGER DEFAULT 1000, min_step INTEGER DEFAULT 500, current_price INTEGER DEFAULT 0, highest_bidder INTEGER DEFAULT 0, bids_count INTEGER DEFAULT 0, ends_at INTEGER, status TEXT DEFAULT 'active', creator INTEGER DEFAULT 0, created_at INTEGER);
+CREATE TABLE IF NOT EXISTS auction_bids(id INTEGER PRIMARY KEY AUTOINCREMENT, auction_id INTEGER, user_id INTEGER, amount INTEGER, created_at INTEGER);
+CREATE TABLE IF NOT EXISTS nft_battles(id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER DEFAULT 0, message_id INTEGER DEFAULT 0, title TEXT, prize TEXT DEFAULT '', max_part INTEGER DEFAULT 30, ends_at INTEGER, status TEXT DEFAULT 'active', creator INTEGER DEFAULT 0, created_at INTEGER);
+CREATE TABLE IF NOT EXISTS nft_entries(battle_id INTEGER, idx INTEGER, owner_id INTEGER DEFAULT 0, nft_name TEXT, nft_link TEXT DEFAULT '', emoji TEXT DEFAULT '💎', votes INTEGER DEFAULT 0, PRIMARY KEY(battle_id,idx));
+CREATE TABLE IF NOT EXISTS nft_votes(battle_id INTEGER, user_id INTEGER, choice INTEGER, PRIMARY KEY(battle_id,user_id));
 CREATE TABLE IF NOT EXISTS referral_log(id INTEGER PRIMARY KEY AUTOINCREMENT, referrer INTEGER, referred INTEGER, reward INTEGER, ts INTEGER);
 CREATE TABLE IF NOT EXISTS bot_channels(chat_id INTEGER PRIMARY KEY, title TEXT, username TEXT);
 CREATE TABLE IF NOT EXISTS battles(id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER, message_id INTEGER, name1 TEXT, name2 TEXT, v1 INTEGER DEFAULT 0, v2 INTEGER DEFAULT 0, ends_at INTEGER, status TEXT DEFAULT 'active', creator INTEGER DEFAULT 0, created_at INTEGER, title TEXT, max_part INTEGER DEFAULT 50, body TEXT);
@@ -32,9 +38,14 @@ CREATE TABLE IF NOT EXISTS contests(id INTEGER PRIMARY KEY AUTOINCREMENT, chat_i
 CREATE TABLE IF NOT EXISTS battle_options(battle_id INTEGER, idx INTEGER, name TEXT, votes INTEGER DEFAULT 0, owner_id INTEGER DEFAULT 0, PRIMARY KEY(battle_id,idx));
 CREATE TABLE IF NOT EXISTS participants(contest_id INTEGER, user_id INTEGER, PRIMARY KEY(contest_id,user_id));
 CREATE INDEX IF NOT EXISTS idx_ref_ts ON referral_log(ts, referrer);
+CREATE INDEX IF NOT EXISTS idx_ref_referred ON referral_log(referred, id DESC);
+CREATE INDEX IF NOT EXISTS idx_users_credited ON users(credited, referred_by);
 CREATE INDEX IF NOT EXISTS idx_wd_status ON withdrawals(status);
 CREATE INDEX IF NOT EXISTS idx_battles_active ON battles(status, ends_at);
 CREATE INDEX IF NOT EXISTS idx_bopts_owner ON battle_options(battle_id, owner_id);
+CREATE INDEX IF NOT EXISTS idx_auctions_active ON auctions(status, ends_at);
+CREATE INDEX IF NOT EXISTS idx_abids_auc ON auction_bids(auction_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_nftb_active ON nft_battles(status, ends_at);
 """
 
 PG_SCHEMA = """
@@ -51,6 +62,12 @@ CREATE TABLE IF NOT EXISTS admins(user_id BIGINT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS withdrawals(id SERIAL PRIMARY KEY, user_id BIGINT, amount INTEGER, status TEXT DEFAULT 'pending', created_at BIGINT);
 CREATE TABLE IF NOT EXISTS topups(id SERIAL PRIMARY KEY, user_id BIGINT, amount INTEGER, proof_file_id TEXT, note TEXT, status TEXT DEFAULT 'pending', created_at BIGINT);
 CREATE TABLE IF NOT EXISTS gift_orders(id SERIAL PRIMARY KEY, user_id BIGINT, target TEXT, gift_key TEXT, gift_emoji TEXT, gift_stars INTEGER, price_som INTEGER, note TEXT, status TEXT DEFAULT 'pending', created_at BIGINT);
+CREATE TABLE IF NOT EXISTS shop_orders(id SERIAL PRIMARY KEY, user_id BIGINT, category TEXT, item_key TEXT, title TEXT, target TEXT, price_som INTEGER, bonus_text TEXT DEFAULT '', note TEXT DEFAULT '', status TEXT DEFAULT 'pending', created_at BIGINT);
+CREATE TABLE IF NOT EXISTS auctions(id SERIAL PRIMARY KEY, chat_id BIGINT DEFAULT 0, message_id BIGINT DEFAULT 0, title TEXT, item_desc TEXT DEFAULT '', currency TEXT DEFAULT 'som', start_price INTEGER DEFAULT 1000, min_step INTEGER DEFAULT 500, current_price INTEGER DEFAULT 0, highest_bidder BIGINT DEFAULT 0, bids_count INTEGER DEFAULT 0, ends_at BIGINT, status TEXT DEFAULT 'active', creator BIGINT DEFAULT 0, created_at BIGINT);
+CREATE TABLE IF NOT EXISTS auction_bids(id SERIAL PRIMARY KEY, auction_id INTEGER, user_id BIGINT, amount INTEGER, created_at BIGINT);
+CREATE TABLE IF NOT EXISTS nft_battles(id SERIAL PRIMARY KEY, chat_id BIGINT DEFAULT 0, message_id BIGINT DEFAULT 0, title TEXT, prize TEXT DEFAULT '', max_part INTEGER DEFAULT 30, ends_at BIGINT, status TEXT DEFAULT 'active', creator BIGINT DEFAULT 0, created_at BIGINT);
+CREATE TABLE IF NOT EXISTS nft_entries(battle_id INTEGER, idx INTEGER, owner_id BIGINT DEFAULT 0, nft_name TEXT, nft_link TEXT DEFAULT '', emoji TEXT DEFAULT '💎', votes INTEGER DEFAULT 0, PRIMARY KEY(battle_id,idx));
+CREATE TABLE IF NOT EXISTS nft_votes(battle_id INTEGER, user_id BIGINT, choice INTEGER, PRIMARY KEY(battle_id,user_id));
 CREATE TABLE IF NOT EXISTS referral_log(id SERIAL PRIMARY KEY, referrer BIGINT, referred BIGINT, reward INTEGER, ts BIGINT);
 CREATE TABLE IF NOT EXISTS bot_channels(chat_id BIGINT PRIMARY KEY, title TEXT, username TEXT);
 CREATE TABLE IF NOT EXISTS battles(id SERIAL PRIMARY KEY, chat_id BIGINT, message_id BIGINT, name1 TEXT, name2 TEXT, v1 INTEGER DEFAULT 0, v2 INTEGER DEFAULT 0, ends_at BIGINT, status TEXT DEFAULT 'active', creator BIGINT DEFAULT 0, created_at BIGINT, title TEXT, max_part INTEGER DEFAULT 50, body TEXT);
@@ -59,9 +76,14 @@ CREATE TABLE IF NOT EXISTS contests(id SERIAL PRIMARY KEY, chat_id BIGINT, messa
 CREATE TABLE IF NOT EXISTS battle_options(battle_id INTEGER, idx INTEGER, name TEXT, votes INTEGER DEFAULT 0, owner_id BIGINT DEFAULT 0, PRIMARY KEY(battle_id,idx));
 CREATE TABLE IF NOT EXISTS participants(contest_id INTEGER, user_id BIGINT, PRIMARY KEY(contest_id,user_id));
 CREATE INDEX IF NOT EXISTS idx_ref_ts ON referral_log(ts, referrer);
+CREATE INDEX IF NOT EXISTS idx_ref_referred ON referral_log(referred, id DESC);
+CREATE INDEX IF NOT EXISTS idx_users_credited ON users(credited, referred_by);
 CREATE INDEX IF NOT EXISTS idx_wd_status ON withdrawals(status);
 CREATE INDEX IF NOT EXISTS idx_battles_active ON battles(status, ends_at);
 CREATE INDEX IF NOT EXISTS idx_bopts_owner ON battle_options(battle_id, owner_id);
+CREATE INDEX IF NOT EXISTS idx_auctions_active ON auctions(status, ends_at);
+CREATE INDEX IF NOT EXISTS idx_abids_auc ON auction_bids(auction_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_nftb_active ON nft_battles(status, ends_at);
 """
 
 DEFAULTS = {
@@ -72,7 +94,19 @@ DEFAULTS = {
     "pay_card": "",
 }
 
-_SERIAL_TABLES = {"channels", "withdrawals", "topups", "gift_orders", "referral_log", "battles", "contests"}
+_SERIAL_TABLES = {
+    "channels",
+    "withdrawals",
+    "topups",
+    "gift_orders",
+    "shop_orders",
+    "auctions",
+    "auction_bids",
+    "nft_battles",
+    "referral_log",
+    "battles",
+    "contests",
+}
 _ALLOWED_PG_QUERY = {
     "sslmode",
     "sslcert",
@@ -162,8 +196,8 @@ async def init():
         dsn = _clean_pg_dsn(config.DATABASE_URL)
         _pool = await asyncpg.create_pool(
             dsn=dsn,
-            min_size=0,
-            max_size=5,
+            min_size=1,
+            max_size=10,
             max_inactive_connection_lifetime=240.0,
             command_timeout=30.0,
             timeout=30.0,
@@ -173,6 +207,7 @@ async def init():
             await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS som_balance INTEGER DEFAULT 0")
             await conn.execute("CREATE INDEX IF NOT EXISTS idx_topups_status ON topups(status)")
             await conn.execute("CREATE INDEX IF NOT EXISTS idx_gifts_status ON gift_orders(status, user_id)")
+            await conn.execute("CREATE INDEX IF NOT EXISTS idx_shop_status ON shop_orders(status, user_id)")
         logging.info("Ma'lumotlar bazasi ulandi: PostgreSQL (doimiy saqlash)")
         return
 
@@ -276,16 +311,27 @@ async def exec_rc(q, p=()):
         return rc
 
 
+_settings_cache: dict[str, tuple[str, float]] = {}
+
+
 async def get_setting(key):
+    now = time.time()
+    cached = _settings_cache.get(key)
+    if cached and cached[1] > now:
+        return cached[0]
     r = await fetchone("SELECT value FROM settings WHERE key=?", (key,))
-    return r["value"] if r else DEFAULTS.get(key, "")
+    val = r["value"] if r else DEFAULTS.get(key, "")
+    _settings_cache[key] = (val, now + 30.0)
+    return val
 
 
 async def set_setting(key, value):
+    sval = str(value)
     await execute(
         "INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-        (key, str(value)),
+        (key, sval),
     )
+    _settings_cache[key] = (sval, time.time() + 30.0)
 
 
 async def get_user(uid):

@@ -25,6 +25,24 @@ def invalidate_channels():
     _channels_cache["exp"] = 0.0
 
 
+def invalidate_channel_user(uid: int, chat_id: int):
+    _cache.pop((uid, chat_id), None)
+
+
+def pe(emoji: str) -> str:
+    cid = kb._EMOJI.get(emoji.replace("\ufe0f", ""))
+    if cid:
+        return f'<tg-emoji emoji-id="{cid}">{emoji}</tg-emoji>'
+    return emoji
+
+
+async def is_mandatory_channel(chat_id: int) -> str | None:
+    for r in await _get_channels():
+        if r["chat_id"] == chat_id:
+            return r["title"]
+    return None
+
+
 async def _get_db_admins():
     now = time.time()
     if _admin_cache["ids"] is not None and _admin_cache["exp"] > now:
@@ -155,9 +173,9 @@ def sub_prompt(miss):
 
 async def credit_referral(bot, uid):
     u = await db.get_user(uid)
-    if not u or u["credited"] or not u["referred_by"]:
+    if not u or u["credited"] == 1 or not u["referred_by"]:
         return
-    if not await db.exec_rc("UPDATE users SET credited=1 WHERE id=? AND credited=0", (uid,)):
+    if not await db.exec_rc("UPDATE users SET credited=1 WHERE id=? AND credited IN (0, -1)", (uid,)):
         return
     r = await db.get_user(u["referred_by"])
     if not r:
@@ -170,10 +188,77 @@ async def credit_referral(bot, uid):
     try:
         await bot.send_message(
             r["id"],
-            f"🎉 <b>Yangi do'st qo'shildi!</b>\n\n👤 {user_link(uid, u['full_name'])} sizning havolangiz orqali botga kirdi.\n"
-            f"⭐ Hisobingizga <b>+{reward} Stars</b> qo'shildi.")
+            f"{pe('🎉')} <b>Yangi do'st qo'shildi!</b>\n\n"
+            f"{pe('👤')} {user_link(uid, u['full_name'])} sizning havolangiz orqali botga kirdi.\n"
+            f"{pe('⭐')} Hisobingizga <b>+{reward} Stars</b> qo'shildi.")
     except Exception:
         pass
+
+
+async def clawback_referral(bot, uid: int, channel_title: str = "") -> bool:
+    """Deduct previously credited referral reward when referred user leaves a mandatory channel/group."""
+    if not await db.exec_rc("UPDATE users SET credited=-1 WHERE id=? AND credited=1", (uid,)):
+        return False
+    u = await db.get_user(uid)
+    rlog = await db.fetchone(
+        "SELECT id, referrer, reward FROM referral_log WHERE referred=? ORDER BY id DESC LIMIT 1",
+        (uid,),
+    )
+    referrer_id = rlog["referrer"] if rlog else (u["referred_by"] if u else None)
+    reward = int(rlog["reward"]) if rlog else await base_reward()
+    if rlog:
+        await db.execute("DELETE FROM referral_log WHERE id=?", (rlog["id"],))
+    if not referrer_id:
+        return True
+    await db.execute(
+        "UPDATE users SET "
+        "stars = CASE WHEN stars >= ? THEN stars - ? ELSE 0 END, "
+        "earned = CASE WHEN earned >= ? THEN earned - ? ELSE 0 END, "
+        "referrals = CASE WHEN referrals >= 1 THEN referrals - 1 ELSE 0 END "
+        "WHERE id=?",
+        (reward, reward, reward, reward, referrer_id),
+    )
+    ch_txt = f" (<b>{esc(channel_title)}</b>)" if channel_title else ""
+    try:
+        await bot.send_message(
+            referrer_id,
+            f"{pe('🚫')} <b>Referal majburiy kanaldan chiqib ketdi!</b>\n\n"
+            f"{pe('👤')} {user_link(uid, u['full_name'] if u else str(uid))} majburiy kanal/guruhdan{ch_txt} chiqib ketgani uchun "
+            f"hisobingizdan <b>-{reward} Stars</b> yechildi.",
+        )
+    except Exception:
+        pass
+    return True
+
+
+async def referral_watcher(bot):
+    """Periodically verify credited referrals remain subscribed to mandatory channels."""
+    cursor_uid = 0
+    while True:
+        try:
+            chans = await _get_channels()
+            if chans:
+                rows = await db.fetchall(
+                    "SELECT id FROM users WHERE credited=1 AND referred_by IS NOT NULL AND id>? ORDER BY id ASC LIMIT 25",
+                    (cursor_uid,),
+                )
+                if not rows and cursor_uid > 0:
+                    cursor_uid = 0
+                    rows = await db.fetchall(
+                        "SELECT id FROM users WHERE credited=1 AND referred_by IS NOT NULL ORDER BY id ASC LIMIT 25"
+                    )
+                for r in rows:
+                    uid = r["id"]
+                    cursor_uid = uid
+                    miss = await missing_channels(bot, uid, use_cache=False)
+                    if miss:
+                        await clawback_referral(bot, uid, miss[0]["title"])
+                    await asyncio.sleep(0.05)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logging.exception("referral_watcher error")
+        await asyncio.sleep(180)
 
 
 async def menu_for(uid):

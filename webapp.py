@@ -20,7 +20,7 @@ import db
 import gifts_catalog as gc
 import helpers as h
 import kb
-from handlers import contests
+from handlers import contests, auction_nft
 
 
 WEBAPP_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "webapp")
@@ -164,6 +164,10 @@ async def _battle_channel_ok(bot: Bot, chat_id: int, uid: int) -> tuple[bool, di
     return False, info
 
 
+def _in_clause(ids: list[int]) -> tuple[str, tuple[int, ...]]:
+    return ",".join("?" for _ in ids), tuple(ids)
+
+
 async def _build_bootstrap(bot: Bot, user_row, tg_user: dict) -> dict:
     uid = user_row["id"]
     is_adm = await h.is_admin(uid)
@@ -176,39 +180,129 @@ async def _build_bootstrap(bot: Bot, user_row, tg_user: dict) -> dict:
     ref_link = f"https://t.me/{me}?start=ref_{uid}"
     share_url = f"https://t.me/share/url?url={quote(ref_link)}&text={quote('⭐ Telegram Stars ishlash uchun botga qo`shiling!')}"
 
-    ref_reward = int(await db.get_setting("ref_reward") or 1)
-    min_withdraw = int(await db.get_setting("min_withdraw") or 15)
-    battle_hours = int(await db.get_setting("battle_hours") or 24)
-    pay_channel = (await db.get_setting("pay_channel") or "").strip()
-    pay_card = (await db.get_setting("pay_card") or "").strip()
+    ref_reward, min_withdraw, battle_hours, pay_channel, pay_card = await asyncio.gather(
+        db.get_setting("ref_reward"),
+        db.get_setting("min_withdraw"),
+        db.get_setting("battle_hours"),
+        db.get_setting("pay_channel"),
+        db.get_setting("pay_card"),
+    )
+    ref_reward = int(ref_reward or 1)
+    min_withdraw = int(min_withdraw or 15)
+    battle_hours = int(battle_hours or 24)
+    pay_channel = (pay_channel or "").strip()
+    pay_card = (pay_card or "").strip()
 
     boost_active = h.boost_active(user_row)
     boost_days = max(1, int((user_row["boost_until"] - time.time()) // 86400) + 1) if boost_active else 0
+    now = int(time.time())
 
-    # Battles
-    b_rows = await db.fetchall(
-        "SELECT b.*, bc.title AS ch_title, bc.username AS ch_username "
-        "FROM battles b LEFT JOIN bot_channels bc ON bc.chat_id=b.chat_id "
-        "ORDER BY CASE WHEN b.status='active' THEN 0 ELSE 1 END, b.id DESC LIMIT 25"
+    # Parallel top-level queries
+    (
+        b_rows,
+        c_rows,
+        a_rows,
+        nb_rows,
+        r_rows,
+        tc_rows,
+        my_gifts,
+        my_shop,
+        my_topups,
+    ) = await asyncio.gather(
+        db.fetchall(
+            "SELECT b.*, bc.title AS ch_title, bc.username AS ch_username "
+            "FROM battles b LEFT JOIN bot_channels bc ON bc.chat_id=b.chat_id "
+            "ORDER BY CASE WHEN b.status='active' THEN 0 ELSE 1 END, b.id DESC LIMIT 20"
+        ),
+        db.fetchall(
+            "SELECT * FROM contests ORDER BY CASE WHEN status='active' THEN 0 ELSE 1 END, id DESC LIMIT 20"
+        ),
+        db.fetchall(
+            "SELECT a.*, u.full_name AS leader_name, u.username AS leader_username "
+            "FROM auctions a LEFT JOIN users u ON u.id=a.highest_bidder "
+            "ORDER BY CASE WHEN a.status='active' THEN 0 ELSE 1 END, a.id DESC LIMIT 20"
+        ),
+        db.fetchall(
+            "SELECT nb.*, bc.title AS ch_title, bc.username AS ch_username "
+            "FROM nft_battles nb LEFT JOIN bot_channels bc ON bc.chat_id=nb.chat_id "
+            "ORDER BY CASE WHEN nb.status='active' THEN 0 ELSE 1 END, nb.id DESC LIMIT 20"
+        ),
+        db.fetchall(
+            "SELECT r.referrer, COUNT(*) c, u.full_name, u.username "
+            "FROM referral_log r LEFT JOIN users u ON u.id=r.referrer "
+            "WHERE r.ts>=? GROUP BY r.referrer, u.full_name, u.username ORDER BY c DESC LIMIT 10",
+            (now - 7 * 86400,),
+        ),
+        db.fetchall(
+            "SELECT bc.chat_id, bc.title, bc.username, COUNT(b.id) c FROM battles b "
+            "JOIN bot_channels bc ON bc.chat_id=b.chat_id "
+            "GROUP BY bc.chat_id, bc.title, bc.username ORDER BY c DESC LIMIT 10"
+        ),
+        db.fetchall("SELECT * FROM gift_orders WHERE user_id=? ORDER BY id DESC LIMIT 10", (uid,)),
+        db.fetchall("SELECT * FROM shop_orders WHERE user_id=? ORDER BY id DESC LIMIT 10", (uid,)),
+        db.fetchall("SELECT * FROM topups WHERE user_id=? ORDER BY id DESC LIMIT 8", (uid,)),
     )
+
+    # Batch sub-queries for battles, contests, nft_battles (eliminates N+1 lag!)
+    b_ids = [b["id"] for b in b_rows]
+    c_ids = [c["id"] for c in c_rows]
+    nb_ids = [nb["id"] for nb in nb_rows]
+
+    async def _empty():
+        return []
+
+    if b_ids:
+        ph_b, p_b = _in_clause(b_ids)
+        b_opts_q = db.fetchall(f"SELECT * FROM battle_options WHERE battle_id IN ({ph_b}) ORDER BY votes DESC, idx", p_b)
+        b_votes_q = db.fetchall(f"SELECT battle_id, choice FROM votes WHERE user_id=? AND battle_id IN ({ph_b})", (uid, *p_b))
+        b_joins_q = db.fetchall(f"SELECT DISTINCT battle_id FROM battle_options WHERE owner_id=? AND battle_id IN ({ph_b})", (uid, *p_b))
+    else:
+        b_opts_q = b_votes_q = b_joins_q = _empty()
+
+    if c_ids:
+        ph_c, p_c = _in_clause(c_ids)
+        c_joins_q = db.fetchall(f"SELECT contest_id FROM participants WHERE user_id=? AND contest_id IN ({ph_c})", (uid, *p_c))
+        c_chans_q = db.fetchall(
+            f"SELECT DISTINCT chat_id, title, username FROM bot_channels WHERE chat_id IN ({','.join('?' for _ in {c['chat_id'] for c in c_rows})})",
+            tuple({c["chat_id"] for c in c_rows}),
+        )
+    else:
+        c_joins_q = c_chans_q = _empty()
+
+    if nb_ids:
+        ph_nb, p_nb = _in_clause(nb_ids)
+        nb_entries_q = db.fetchall(f"SELECT * FROM nft_entries WHERE battle_id IN ({ph_nb}) ORDER BY votes DESC, idx", p_nb)
+        nb_votes_q = db.fetchall(f"SELECT battle_id, choice FROM nft_votes WHERE user_id=? AND battle_id IN ({ph_nb})", (uid, *p_nb))
+    else:
+        nb_entries_q = nb_votes_q = _empty()
+
+    b_opts_all, b_votes_all, b_joins_all, c_joins_all, c_chans_all, nb_entries_all, nb_votes_all = await asyncio.gather(
+        b_opts_q, b_votes_q, b_joins_q, c_joins_q, c_chans_q, nb_entries_q, nb_votes_q
+    )
+
+    opts_by_b: dict[int, list] = {}
+    for o in b_opts_all:
+        opts_by_b.setdefault(o["battle_id"], []).append(o)
+    vote_by_b = {r["battle_id"]: r["choice"] for r in b_votes_all}
+    join_by_b = {r["battle_id"] for r in b_joins_all}
+
     battles = []
     for b in b_rows:
-        opts = await contests.get_opts(b["id"])
-        uv = await db.fetchone("SELECT choice FROM votes WHERE battle_id=? AND user_id=?", (b["id"], uid))
-        uj = await db.fetchone("SELECT 1 FROM battle_options WHERE battle_id=? AND owner_id=?", (b["id"], uid))
+        bid = b["id"]
+        opts = opts_by_b.get(bid, [])
         total_votes = sum(o["votes"] for o in opts)
         battles.append(
             {
-                "id": b["id"],
+                "id": bid,
                 "title": re.sub(r"<[^>]+>", "", b["title"] or "OVOZ BATTLE"),
-                "status": "done" if (b["status"] != "active" or b["ends_at"] <= time.time()) else "active",
+                "status": "done" if (b["status"] != "active" or b["ends_at"] <= now) else "active",
                 "ends_at": b["ends_at"],
                 "max_part": b["max_part"] or contests.MAX_OPTIONS,
                 "channel_title": b["ch_title"] or "",
                 "channel_username": b["ch_username"] or "",
                 "total_votes": total_votes,
-                "user_vote": uv["choice"] if uv else None,
-                "user_joined": bool(uj),
+                "user_vote": vote_by_b.get(bid),
+                "user_joined": bid in join_by_b,
                 "can_finish": (b["creator"] == uid or is_adm),
                 "options": [
                     {
@@ -222,14 +316,16 @@ async def _build_bootstrap(bot: Bot, user_row, tg_user: dict) -> dict:
             }
         )
 
-    # Contests
-    c_rows = await db.fetchall(
-        "SELECT * FROM contests ORDER BY CASE WHEN status='active' THEN 0 ELSE 1 END, id DESC LIMIT 25"
-    )
+    c_joined_set = {r["contest_id"] for r in c_joins_all}
+    bot_ch_map = {r["chat_id"]: r for r in c_chans_all}
     contests_out = []
     for c in c_rows:
-        uj = await db.fetchone("SELECT 1 FROM participants WHERE contest_id=? AND user_id=?", (c["id"], uid))
-        req = await contests.required_channels(c)
+        req = []
+        main_ch = bot_ch_map.get(c["chat_id"])
+        if main_ch:
+            req.append({"title": main_ch["title"], "username": main_ch["username"], "url": f"https://t.me/{main_ch['username']}" if main_ch["username"] else None})
+        for ec in json.loads(c["req"] or "[]"):
+            req.append({"title": ec["title"], "username": ec.get("username"), "url": f"https://t.me/{ec['username']}" if ec.get("username") else None})
         contests_out.append(
             {
                 "id": c["id"],
@@ -239,134 +335,162 @@ async def _build_bootstrap(bot: Bot, user_row, tg_user: dict) -> dict:
                 "participants": c["participants"],
                 "max_part": c["max_part"],
                 "status": c["status"],
-                "user_joined": bool(uj),
+                "user_joined": c["id"] in c_joined_set,
                 "can_finish": (c["creator"] == uid or is_adm),
-                "required_channels": [
+                "required_channels": req,
+            }
+        )
+
+    auctions = [
+        {
+            "id": a["id"],
+            "title": a["title"],
+            "item_desc": a["item_desc"] or "",
+            "currency": a["currency"],
+            "start_price": a["start_price"],
+            "min_step": a["min_step"],
+            "current_price": a["current_price"],
+            "next_min": a["start_price"] if a["bids_count"] == 0 else (a["current_price"] + a["min_step"]),
+            "bids_count": a["bids_count"],
+            "highest_bidder": a["highest_bidder"],
+            "leader_name": a["leader_name"] or "",
+            "leader_username": a["leader_username"] or "",
+            "ends_at": a["ends_at"],
+            "status": "done" if (a["status"] != "active" or a["ends_at"] <= now) else "active",
+            "can_finish": (a["creator"] == uid or is_adm),
+        }
+        for a in a_rows
+    ]
+
+    entries_by_nb: dict[int, list] = {}
+    for e in nb_entries_all:
+        entries_by_nb.setdefault(e["battle_id"], []).append(e)
+    vote_by_nb = {r["battle_id"]: r["choice"] for r in nb_votes_all}
+
+    nft_battles = []
+    for nb in nb_rows:
+        nbid = nb["id"]
+        entries = entries_by_nb.get(nbid, [])
+        total_v = sum(e["votes"] for e in entries)
+        nft_battles.append(
+            {
+                "id": nbid,
+                "title": nb["title"],
+                "prize": nb["prize"] or "",
+                "max_part": nb["max_part"] or 30,
+                "ends_at": nb["ends_at"],
+                "status": "done" if (nb["status"] != "active" or nb["ends_at"] <= now) else "active",
+                "channel_title": nb["ch_title"] or "",
+                "channel_username": nb["ch_username"] or "",
+                "total_votes": total_v,
+                "user_vote": vote_by_nb.get(nbid),
+                "user_joined": any(e["owner_id"] == uid for e in entries),
+                "can_finish": (nb["creator"] == uid or is_adm),
+                "entries": [
                     {
-                        "title": ch["title"],
-                        "username": ch.get("username"),
-                        "url": f"https://t.me/{ch['username']}" if ch.get("username") else None,
+                        "idx": e["idx"],
+                        "name": e["nft_name"],
+                        "link": e["nft_link"] or "",
+                        "emoji": e["emoji"] or "💎",
+                        "votes": e["votes"],
+                        "pct": round((e["votes"] * 100 / total_v), 1) if total_v else 0,
                     }
-                    for ch in req
+                    for e in entries
                 ],
             }
         )
 
-    # 7-day Rating
-    r_rows = await db.fetchall(
-        "SELECT r.referrer, COUNT(*) c, u.full_name, u.username "
-        "FROM referral_log r LEFT JOIN users u ON u.id=r.referrer "
-        "WHERE r.ts>=? GROUP BY r.referrer, u.full_name, u.username ORDER BY c DESC LIMIT 10",
-        (int(time.time()) - 7 * 86400,),
-    )
     rating = [
-        {
-            "user_id": r["referrer"],
-            "name": r["full_name"] or str(r["referrer"]),
-            "username": r["username"] or "",
-            "count": r["c"],
-        }
+        {"user_id": r["referrer"], "name": r["full_name"] or str(r["referrer"]), "username": r["username"] or "", "count": r["c"]}
         for r in r_rows
     ]
-
-    # Top Battle Channels
-    tc_rows = await db.fetchall(
-        "SELECT bc.chat_id, bc.title, bc.username, COUNT(b.id) c FROM battles b "
-        "JOIN bot_channels bc ON bc.chat_id=b.chat_id "
-        "GROUP BY bc.chat_id, bc.title, bc.username ORDER BY c DESC LIMIT 10"
-    )
     top_channels = [
-        {
-            "chat_id": r["chat_id"],
-            "title": r["title"],
-            "username": r["username"] or "",
-            "count": r["c"],
-            "url": f"https://t.me/{r['username']}" if r["username"] else None,
-        }
+        {"chat_id": r["chat_id"], "title": r["title"], "username": r["username"] or "", "count": r["c"], "url": f"https://t.me/{r['username']}" if r["username"] else None}
         for r in tc_rows
     ]
 
     admin_data = None
     if is_adm:
-        day = int(time.time()) - 86400
-        pend_rows = await db.fetchall(
-            "SELECT w.*, u.full_name, u.username FROM withdrawals w "
-            "LEFT JOIN users u ON u.id=w.user_id WHERE w.status='pending' ORDER BY w.id LIMIT 15"
-        )
-        ch_rows = await db.fetchall("SELECT * FROM channels ORDER BY id")
-        adm_rows = await db.fetchall("SELECT user_id FROM admins ORDER BY user_id")
-        tu_rows = await db.fetchall(
-            "SELECT t.*, u.full_name, u.username FROM topups t "
-            "LEFT JOIN users u ON u.id=t.user_id WHERE t.status='pending' ORDER BY t.id LIMIT 15"
-        )
-        go_rows = await db.fetchall(
-            "SELECT g.*, u.full_name, u.username FROM gift_orders g "
-            "LEFT JOIN users u ON u.id=g.user_id WHERE g.status='pending' ORDER BY g.id LIMIT 15"
+        day = now - 86400
+        (
+            pend_rows,
+            ch_rows,
+            adm_rows,
+            tu_rows,
+            go_rows,
+            so_rows,
+            st_users,
+            st_today,
+            st_refs,
+            st_stars,
+            st_som,
+            st_paid,
+            st_pend,
+            st_tu,
+            st_gf,
+            st_sh,
+            st_bt,
+            st_ct,
+            st_au,
+            st_nb,
+        ) = await asyncio.gather(
+            db.fetchall("SELECT w.*, u.full_name, u.username FROM withdrawals w LEFT JOIN users u ON u.id=w.user_id WHERE w.status='pending' ORDER BY w.id LIMIT 15"),
+            db.fetchall("SELECT * FROM channels ORDER BY id"),
+            db.fetchall("SELECT user_id FROM admins ORDER BY user_id"),
+            db.fetchall("SELECT t.*, u.full_name, u.username FROM topups t LEFT JOIN users u ON u.id=t.user_id WHERE t.status='pending' ORDER BY t.id LIMIT 15"),
+            db.fetchall("SELECT g.*, u.full_name, u.username FROM gift_orders g LEFT JOIN users u ON u.id=g.user_id WHERE g.status='pending' ORDER BY g.id LIMIT 15"),
+            db.fetchall("SELECT s.*, u.full_name, u.username FROM shop_orders s LEFT JOIN users u ON u.id=s.user_id WHERE s.status='pending' ORDER BY s.id LIMIT 15"),
+            db.fetchone("SELECT COUNT(*) c FROM users"),
+            db.fetchone("SELECT COUNT(*) c FROM users WHERE created_at>=?", (day,)),
+            db.fetchone("SELECT COUNT(*) c FROM referral_log"),
+            db.fetchone("SELECT COALESCE(SUM(stars),0) c FROM users"),
+            db.fetchone("SELECT COALESCE(SUM(som_balance),0) c FROM users"),
+            db.fetchone("SELECT COALESCE(SUM(amount),0) c FROM withdrawals WHERE status='paid'"),
+            db.fetchone("SELECT COUNT(*) c FROM withdrawals WHERE status='pending'"),
+            db.fetchone("SELECT COUNT(*) c FROM topups WHERE status='pending'"),
+            db.fetchone("SELECT COUNT(*) c FROM gift_orders WHERE status='pending'"),
+            db.fetchone("SELECT COUNT(*) c FROM shop_orders WHERE status='pending'"),
+            db.fetchone("SELECT COUNT(*) c FROM battles"),
+            db.fetchone("SELECT COUNT(*) c FROM contests"),
+            db.fetchone("SELECT COUNT(*) c FROM auctions"),
+            db.fetchone("SELECT COUNT(*) c FROM nft_battles"),
         )
         admin_data = {
             "stats": {
-                "users": (await db.fetchone("SELECT COUNT(*) c FROM users"))["c"],
-                "today": (await db.fetchone("SELECT COUNT(*) c FROM users WHERE created_at>=?", (day,)))["c"],
-                "refs": (await db.fetchone("SELECT COUNT(*) c FROM referral_log"))["c"],
-                "stars": (await db.fetchone("SELECT COALESCE(SUM(stars),0) c FROM users"))["c"],
-                "som": (await db.fetchone("SELECT COALESCE(SUM(som_balance),0) c FROM users"))["c"],
-                "paid": (await db.fetchone("SELECT COALESCE(SUM(amount),0) c FROM withdrawals WHERE status='paid'"))["c"],
-                "pend": (await db.fetchone("SELECT COUNT(*) c FROM withdrawals WHERE status='pending'"))["c"],
-                "tu_pend": (await db.fetchone("SELECT COUNT(*) c FROM topups WHERE status='pending'"))["c"],
-                "g_pend": (await db.fetchone("SELECT COUNT(*) c FROM gift_orders WHERE status='pending'"))["c"],
-                "battles": (await db.fetchone("SELECT COUNT(*) c FROM battles"))["c"],
-                "contests": (await db.fetchone("SELECT COUNT(*) c FROM contests"))["c"],
+                "users": st_users["c"],
+                "today": st_today["c"],
+                "refs": st_refs["c"],
+                "stars": st_stars["c"],
+                "som": st_som["c"],
+                "paid": st_paid["c"],
+                "pend": st_pend["c"],
+                "tu_pend": st_tu["c"],
+                "g_pend": st_gf["c"] + st_sh["c"],
+                "battles": st_bt["c"],
+                "contests": st_ct["c"],
+                "auctions": st_au["c"],
+                "nft_battles": st_nb["c"],
             },
             "withdrawals": [
-                {
-                    "id": w["id"],
-                    "user_id": w["user_id"],
-                    "full_name": w["full_name"] or str(w["user_id"]),
-                    "username": w["username"] or "",
-                    "amount": w["amount"],
-                    "created_at": w["created_at"],
-                }
+                {"id": w["id"], "user_id": w["user_id"], "full_name": w["full_name"] or str(w["user_id"]), "username": w["username"] or "", "amount": w["amount"], "created_at": w["created_at"]}
                 for w in pend_rows
             ],
             "topups": [
-                {
-                    "id": t["id"],
-                    "user_id": t["user_id"],
-                    "full_name": t["full_name"] or str(t["user_id"]),
-                    "username": t["username"] or "",
-                    "amount": t["amount"],
-                    "note": t["note"] or "",
-                    "has_photo": bool(t["proof_file_id"]),
-                }
+                {"id": t["id"], "user_id": t["user_id"], "full_name": t["full_name"] or str(t["user_id"]), "username": t["username"] or "", "amount": t["amount"], "note": t["note"] or "", "has_photo": bool(t["proof_file_id"])}
                 for t in tu_rows
             ],
             "gift_orders": [
-                {
-                    "id": g["id"],
-                    "user_id": g["user_id"],
-                    "full_name": g["full_name"] or str(g["user_id"]),
-                    "username": g["username"] or "",
-                    "target": g["target"],
-                    "gift_emoji": g["gift_emoji"],
-                    "gift_stars": g["gift_stars"],
-                    "price_som": g["price_som"],
-                    "note": g["note"] or "",
-                }
+                {"id": g["id"], "user_id": g["user_id"], "full_name": g["full_name"] or str(g["user_id"]), "username": g["username"] or "", "target": g["target"], "gift_emoji": g["gift_emoji"], "gift_stars": g["gift_stars"], "price_som": g["price_som"], "note": g["note"] or ""}
                 for g in go_rows
+            ],
+            "shop_orders": [
+                {"id": s["id"], "user_id": s["user_id"], "full_name": s["full_name"] or str(s["user_id"]), "username": s["username"] or "", "category": s["category"], "title": s["title"], "target": s["target"], "price_som": s["price_som"], "bonus_text": s["bonus_text"] or "", "note": s["note"] or ""}
+                for s in so_rows
             ],
             "channels": [_channel_dict(c) | {"id": c["id"]} for c in ch_rows],
             "primary_admins": list(config.ADMIN_IDS),
             "db_admins": [r["user_id"] for r in adm_rows],
         }
-
-    my_gifts = await db.fetchall(
-        "SELECT * FROM gift_orders WHERE user_id=? ORDER BY id DESC LIMIT 12",
-        (uid,),
-    )
-    my_topups = await db.fetchall(
-        "SELECT * FROM topups WHERE user_id=? ORDER BY id DESC LIMIT 8",
-        (uid,),
-    )
 
     return {
         "ok": True,
@@ -398,28 +522,24 @@ async def _build_bootstrap(bot: Bot, user_row, tg_user: dict) -> dict:
             "pay_card": pay_card,
         },
         "gifts": gc.GIFTS,
+        "stars_packs": gc.STARS_PACKS,
+        "premium_packs": gc.PREMIUM_PACKS,
+        "nft_packs": gc.NFT_PACKS,
         "my_gift_orders": [
-            {
-                "id": r["id"],
-                "target": r["target"],
-                "gift_emoji": r["gift_emoji"],
-                "gift_stars": r["gift_stars"],
-                "price_som": r["price_som"],
-                "status": r["status"],
-                "created_at": r["created_at"],
-            }
+            {"id": r["id"], "target": r["target"], "gift_emoji": r["gift_emoji"], "gift_stars": r["gift_stars"], "price_som": r["price_som"], "status": r["status"], "created_at": r["created_at"]}
             for r in my_gifts
         ],
+        "my_shop_orders": [
+            {"id": r["id"], "category": r["category"], "title": r["title"], "target": r["target"], "price_som": r["price_som"], "bonus_text": r["bonus_text"] or "", "status": r["status"], "created_at": r["created_at"]}
+            for r in my_shop
+        ],
         "my_topups": [
-            {
-                "id": r["id"],
-                "amount": r["amount"],
-                "status": r["status"],
-                "created_at": r["created_at"],
-            }
+            {"id": r["id"], "amount": r["amount"], "status": r["status"], "created_at": r["created_at"]}
             for r in my_topups
         ],
         "battles": battles,
+        "nft_battles": nft_battles,
+        "auctions": auctions,
         "contests": contests_out,
         "rating": rating,
         "top_channels": top_channels,
@@ -1077,6 +1197,171 @@ def register_routes(app: web.Application, bot: Bot):
             pass
         return web.json_response({"ok": True, "som_balance": new_bal})
 
+    async def api_shop_buy(request: web.Request) -> web.Response:
+        user_row, _ = await _auth(request)
+        body = await request.json()
+        item_key = str(body.get("item_key", "")).strip()
+        target = str(body.get("target", "")).strip()
+        note = str(body.get("note", "")).strip()
+        if target and not target.isdigit() and not target.startswith("@"):
+            target = "@" + target
+        ok, res, oid = await gc.purchase_shop_item(bot, user_row, item_key, target, note)
+        if not ok:
+            return web.json_response({"ok": False, "error": res}, status=400)
+        return web.json_response({"ok": True, "status": res, "order_id": oid})
+
+    async def api_admin_shop(request: web.Request) -> web.Response:
+        await _require_admin(request)
+        oid = int(request.match_info["oid"])
+        body = await request.json()
+        action = body.get("action")
+        if action not in ("delivered", "cancelled"):
+            return web.json_response({"ok": False, "error": "Noto'g'ri amal."}, status=400)
+        s = await db.fetchone("SELECT * FROM shop_orders WHERE id=?", (oid,))
+        if not s or s["status"] != "pending":
+            return web.json_response({"ok": False, "error": "Buyurtma allaqachon ko'rib chiqilgan."}, status=409)
+        u = await db.get_user(s["user_id"])
+        if action == "delivered":
+            await db.execute("UPDATE shop_orders SET status='delivered' WHERE id=?", (oid,))
+            msg = (
+                f"✅ <b>Buyurtmangiz bajarildi! (#{oid})</b>\n\n"
+                f"📦 <b>{h.esc(s['title'])}</b>\n"
+                + (f"🎁 Bonus: {h.esc(s['bonus_text'])}\n" if s["bonus_text"] else "")
+                + f"🎯 Qabul qiluvchi: <code>{h.esc(s['target'])}</code>"
+            )
+            pay_ch = (await db.get_setting("pay_channel") or "").strip()
+            if pay_ch:
+                try:
+                    await bot.send_message(
+                        pay_ch,
+                        f"✅ <b>Buyurtma bajarildi! (#{oid})</b>\n\n"
+                        f"📦 <b>{h.esc(s['title'])}</b> ({gc.fmt_som(s['price_som'])} so'm)\n"
+                        f"👤 Xaridor: {h.esc(u['full_name'] if u else '')}\n"
+                        f"🎯 Qabul qiluvchi: <code>{h.esc(s['target'])}</code>",
+                    )
+                except Exception:
+                    pass
+        else:
+            await db.execute("UPDATE shop_orders SET status='cancelled' WHERE id=?", (oid,))
+            await db.execute("UPDATE users SET som_balance=som_balance+? WHERE id=?", (s["price_som"], s["user_id"]))
+            msg = f"❌ <b>Buyurtmangiz (#{oid}) bekor qilindi.</b>\n\n💵 {gc.fmt_som(s['price_som'])} so'm hisobingizga qaytarildi."
+        try:
+            await bot.send_message(s["user_id"], msg)
+        except Exception:
+            pass
+        return web.json_response({"ok": True})
+
+    async def api_auction_create(request: web.Request) -> web.Response:
+        admin_row = await _require_admin(request)
+        body = await request.json()
+        title = str(body.get("title", "")).strip()
+        desc = str(body.get("desc", "")).strip()
+        currency = "stars" if body.get("currency") == "stars" else "som"
+        raw_ch = str(body.get("channel", "")).strip()
+        try:
+            start_price = int(body.get("start_price", 0))
+            min_step = int(body.get("min_step", 0))
+            hours = float(body.get("hours", 24))
+        except (TypeError, ValueError):
+            return web.json_response({"ok": False, "error": "Qiymatlar son bo'lishi kerak."}, status=400)
+        if not title or start_price < 1 or min_step < 1 or not 0.05 <= hours <= 720:
+            return web.json_response({"ok": False, "error": "Lot nomi, boshlang'ich narx, qadam va soatni to'g'ri kiriting."}, status=400)
+        aid, err = await auction_nft.create_auction(
+            bot, admin_row["id"], title, desc, currency, start_price, min_step, hours, raw_ch
+        )
+        if err:
+            return web.json_response({"ok": False, "error": err}, status=400)
+        return web.json_response({"ok": True, "auction_id": aid})
+
+    async def api_auction_bid(request: web.Request) -> web.Response:
+        user_row, _ = await _auth(request)
+        aid = int(request.match_info["aid"])
+        body = await request.json()
+        try:
+            amount = int(body.get("amount", 0))
+        except (TypeError, ValueError):
+            return web.json_response({"ok": False, "error": "Summa noto'g'ri."}, status=400)
+        ok, msg = await auction_nft.place_bid(bot, aid, user_row, amount)
+        if not ok:
+            return web.json_response({"ok": False, "error": msg}, status=400)
+        return web.json_response({"ok": True, "message": msg})
+
+    async def api_auction_finish(request: web.Request) -> web.Response:
+        user_row, _ = await _auth(request)
+        aid = int(request.match_info["aid"])
+        a = await db.fetchone("SELECT * FROM auctions WHERE id=?", (aid,))
+        if not a or (a["creator"] != user_row["id"] and not await h.is_admin(user_row["id"])):
+            return web.json_response({"ok": False, "error": "Ruxsat yo'q."}, status=403)
+        if a["status"] != "active":
+            return web.json_response({"ok": False, "error": "Auksion yakunlangan."}, status=400)
+        await auction_nft.finish_auction(bot, a)
+        return web.json_response({"ok": True})
+
+    async def api_nft_battle_create(request: web.Request) -> web.Response:
+        user_row, _ = await _auth(request)
+        body = await request.json()
+        title = str(body.get("title", "")).strip()
+        prize = str(body.get("prize", "")).strip()
+        raw_ch = str(body.get("channel", "")).strip()
+        try:
+            max_part = int(body.get("max_part", 30))
+            hours = float(body.get("hours", 24))
+        except (TypeError, ValueError):
+            return web.json_response({"ok": False, "error": "Son qiymatlari noto'g'ri."}, status=400)
+        if not title or not 2 <= max_part <= 50 or not 0.1 <= hours <= 720:
+            return web.json_response({"ok": False, "error": "Sarlavha, ishtirokchi (2-50) va soatni to'g'ri kiriting."}, status=400)
+        nbid, err = await auction_nft.create_nft_battle(bot, user_row["id"], title, prize, max_part, hours, raw_ch)
+        if err:
+            return web.json_response({"ok": False, "error": err}, status=400)
+        return web.json_response({"ok": True, "nft_battle_id": nbid})
+
+    async def api_nft_battle_join(request: web.Request) -> web.Response:
+        user_row, _ = await _auth(request)
+        nbid = int(request.match_info["nbid"])
+        body = await request.json()
+        ok, msg, ch_info = await auction_nft.join_nft_battle(
+            bot, nbid, user_row, str(body.get("nft_name", "")), str(body.get("nft_link", "")), str(body.get("emoji", "💎"))
+        )
+        if not ok:
+            return web.json_response({"ok": False, "error": msg, "channel": ch_info}, status=403 if ch_info else 400)
+        return web.json_response({"ok": True, "message": msg})
+
+    async def api_nft_battle_vote(request: web.Request) -> web.Response:
+        user_row, _ = await _auth(request)
+        nbid = int(request.match_info["nbid"])
+        body = await request.json()
+        idx = int(body.get("idx", 0))
+        ok, msg, ch_info, votes = await auction_nft.vote_nft_battle(bot, nbid, user_row["id"], idx)
+        if not ok:
+            return web.json_response({"ok": False, "error": msg, "channel": ch_info}, status=403 if ch_info else 400)
+        return web.json_response({"ok": True, "votes": votes})
+
+    async def api_nft_battle_time(request: web.Request) -> web.Response:
+        user_row, _ = await _auth(request)
+        nbid = int(request.match_info["nbid"])
+        nb = await db.fetchone("SELECT * FROM nft_battles WHERE id=?", (nbid,))
+        if not nb or (nb["creator"] != user_row["id"] and not await h.is_admin(user_row["id"])):
+            return web.json_response({"ok": False, "error": "Ruxsat yo'q."}, status=403)
+        if nb["status"] != "active":
+            return web.json_response({"ok": False, "error": "NFT Batl yakunlangan."}, status=400)
+        body = await request.json()
+        now = int(time.time())
+        new_end = max(now + 60, int(nb["ends_at"]) + int(body.get("delta_sec", 0)))
+        await db.execute("UPDATE nft_battles SET ends_at=? WHERE id=?", (new_end, nbid))
+        auction_nft._nft_dirty.add(nbid)
+        return web.json_response({"ok": True, "ends_at": new_end})
+
+    async def api_nft_battle_finish(request: web.Request) -> web.Response:
+        user_row, _ = await _auth(request)
+        nbid = int(request.match_info["nbid"])
+        nb = await db.fetchone("SELECT * FROM nft_battles WHERE id=?", (nbid,))
+        if not nb or (nb["creator"] != user_row["id"] and not await h.is_admin(user_row["id"])):
+            return web.json_response({"ok": False, "error": "Ruxsat yo'q."}, status=403)
+        if nb["status"] != "active":
+            return web.json_response({"ok": False, "error": "NFT Batl yakunlangan."}, status=400)
+        await auction_nft.finish_nft_battle(bot, nb)
+        return web.json_response({"ok": True})
+
     app.router.add_get("/webapp", index)
     app.router.add_get("/webapp/", index)
     app.router.add_get("/webapp/static/{name}", static_file)
@@ -1087,6 +1372,15 @@ def register_routes(app: web.Application, bot: Bot):
     app.router.add_post("/api/withdraw", api_withdraw)
     app.router.add_post("/api/topup", api_topup_create)
     app.router.add_post("/api/gifts/buy", api_gift_buy)
+    app.router.add_post("/api/shop/buy", api_shop_buy)
+    app.router.add_post("/api/auctions", api_auction_create)
+    app.router.add_post("/api/auctions/{aid}/bid", api_auction_bid)
+    app.router.add_post("/api/auctions/{aid}/finish", api_auction_finish)
+    app.router.add_post("/api/nft-battles", api_nft_battle_create)
+    app.router.add_post("/api/nft-battles/{nbid}/join", api_nft_battle_join)
+    app.router.add_post("/api/nft-battles/{nbid}/vote", api_nft_battle_vote)
+    app.router.add_post("/api/nft-battles/{nbid}/time", api_nft_battle_time)
+    app.router.add_post("/api/nft-battles/{nbid}/finish", api_nft_battle_finish)
     app.router.add_post("/api/battles", api_battle_create)
     app.router.add_post("/api/battles/{bid}/vote", api_battle_vote)
     app.router.add_post("/api/battles/{bid}/join", api_battle_join)
@@ -1098,6 +1392,7 @@ def register_routes(app: web.Application, bot: Bot):
     app.router.add_post("/api/admin/withdraw/{wid}", api_admin_withdraw)
     app.router.add_post("/api/admin/topup/{tid}", api_admin_topup)
     app.router.add_post("/api/admin/gift/{oid}", api_admin_gift)
+    app.router.add_post("/api/admin/shop/{oid}", api_admin_shop)
     app.router.add_post("/api/admin/pay-card", api_admin_pay_card)
     app.router.add_post("/api/admin/som", api_admin_som)
     app.router.add_post("/api/admin/settings", api_admin_settings)
