@@ -163,12 +163,23 @@ async def missing_channels(bot, uid, use_cache=True):
 
 def sub_prompt(miss):
     rows = []
-    for r in miss:
+    nums = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣", "🔟"]
+    ch_lines = []
+    for i, r in enumerate(miss):
+        num = nums[i] if i < len(nums) else f"{i + 1}."
+        uname = f" (@{r['username']})" if r["username"] else ""
+        ch_lines.append(f"{num} <b>{esc(r['title'])}</b>{esc(uname)}")
         link = r["link"] or (f"https://t.me/{r['username']}" if r["username"] else None)
         if link:
-            rows.append([kb.ib(f"📢 {r['title']}", url=link)])
-    rows.append([kb.ib("✅ Tekshirish", cb="check_sub", style=kb.SUCCESS)])
-    return "❗ <b>Botdan foydalanish uchun quyidagi kanallarga obuna bo'ling:</b>", kb.markup(rows)
+            rows.append([kb.ib(f"📢 {r['title']}", url=link, style=kb.PRIMARY)])
+    rows.append([kb.ib("✅ Obunani tekshirish", cb="check_sub", style=kb.SUCCESS)])
+    text = (
+        f"<blockquote>{pe('🔒')} <b>Majburiy obuna</b>\n\n"
+        f"Bot va Web Ilovaning barcha imkoniyatlaridan foydalanish uchun quyidagi <b>{len(miss)} ta</b> kanalga obuna bo'ling:</blockquote>\n\n"
+        + "\n".join(ch_lines)
+        + "\n\n<blockquote>✅ Obuna bo'lgach, pastdagi <b>«Obunani tekshirish»</b> tugmasini bosing.</blockquote>"
+    )
+    return text, kb.markup(rows)
 
 
 async def credit_referral(bot, uid):

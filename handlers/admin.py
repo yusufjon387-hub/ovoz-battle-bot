@@ -2,7 +2,7 @@ import asyncio
 import time
 
 from aiogram import Router, F, Bot
-from aiogram.exceptions import TelegramRetryAfter
+from aiogram.exceptions import TelegramForbiddenError, TelegramRetryAfter, TelegramBadRequest
 from aiogram.filters import BaseFilter, Command, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
@@ -270,23 +270,47 @@ async def process_input(m: Message, state: FSMContext, bot: Bot):
         await m.answer(f"📢 Yuborish boshlandi ({len(users)} ta)...")
 
         async def run():
-            ok = bad = 0
+            ok = blocked = deactivated = other = 0
             for uid in users:
                 try:
                     await m.copy_to(uid)
                     ok += 1
                 except TelegramRetryAfter as e:
-                    await asyncio.sleep(e.retry_after)
+                    await asyncio.sleep(e.retry_after + 0.5)
                     try:
                         await m.copy_to(uid)
                         ok += 1
+                    except TelegramForbiddenError:
+                        blocked += 1
                     except Exception:
-                        bad += 1
+                        other += 1
+                except TelegramForbiddenError as e:
+                    msg_low = str(e).lower()
+                    if "deactivated" in msg_low:
+                        deactivated += 1
+                    else:
+                        blocked += 1
+                except TelegramBadRequest as e:
+                    msg_low = str(e).lower()
+                    if "chat not found" in msg_low or "user is deactivated" in msg_low:
+                        deactivated += 1
+                    else:
+                        other += 1
                 except Exception:
-                    bad += 1
+                    other += 1
                 await asyncio.sleep(0.05)
+            bad = blocked + deactivated + other
             try:
-                await m.answer(f"✅ Yuborildi: {ok}\n❌ Yetmadi: {bad}")
+                await m.answer(
+                    f"📢 <b>Xabar yuborish yakunlandi!</b>\n\n"
+                    f"<blockquote>"
+                    f"✅ <b>Yuborildi:</b> {ok} ta\n"
+                    f"❌ <b>Yetmadi (jami):</b> {bad} ta\n"
+                    f"   ├ 🚫 Botni bloklagan: {blocked} ta\n"
+                    f"   ├ 👤 O'chirilgan/topilmadi: {deactivated} ta\n"
+                    f"   └ ⚠️ Boshqa xato: {other} ta"
+                    f"</blockquote>"
+                )
             except Exception:
                 pass
 
@@ -464,7 +488,10 @@ async def topup_list(m: Message, state: FSMContext):
         )
         if t["proof_file_id"]:
             try:
-                await m.answer_photo(t["proof_file_id"], caption=caption, reply_markup=mk)
+                if t["proof_file_id"].startswith("doc:"):
+                    await m.answer_document(t["proof_file_id"][4:], caption=caption, reply_markup=mk)
+                else:
+                    await m.answer_photo(t["proof_file_id"], caption=caption, reply_markup=mk)
                 continue
             except Exception:
                 pass

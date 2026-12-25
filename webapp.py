@@ -13,7 +13,7 @@ from urllib.parse import parse_qsl, quote
 
 from aiohttp import web
 from aiogram import Bot
-from aiogram.exceptions import TelegramRetryAfter
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
 
 import config
 import db
@@ -943,23 +943,46 @@ def register_routes(app: web.Application, bot: Bot):
         safe_text = h.esc(text)
 
         async def run():
-            ok = bad = 0
+            ok = blocked = deactivated = other = 0
             for uid in users:
                 try:
                     await bot.send_message(uid, safe_text)
                     ok += 1
                 except TelegramRetryAfter as e:
-                    await asyncio.sleep(e.retry_after)
+                    await asyncio.sleep(e.retry_after + 0.5)
                     try:
                         await bot.send_message(uid, safe_text)
                         ok += 1
+                    except TelegramForbiddenError:
+                        blocked += 1
                     except Exception:
-                        bad += 1
+                        other += 1
+                except TelegramForbiddenError as e:
+                    if "deactivated" in str(e).lower():
+                        deactivated += 1
+                    else:
+                        blocked += 1
+                except TelegramBadRequest as e:
+                    if "chat not found" in str(e).lower() or "deactivated" in str(e).lower():
+                        deactivated += 1
+                    else:
+                        other += 1
                 except Exception:
-                    bad += 1
+                    other += 1
                 await asyncio.sleep(0.05)
+            bad = blocked + deactivated + other
             try:
-                await bot.send_message(admin_row["id"], f"📢 <b>Web Ilova xabari yakunlandi</b>\n\n✅ Yuborildi: {ok}\n❌ Yetmadi: {bad}")
+                await bot.send_message(
+                    admin_row["id"],
+                    f"📢 <b>Web Ilova xabari yakunlandi!</b>\n\n"
+                    f"<blockquote>"
+                    f"✅ <b>Yuborildi:</b> {ok} ta\n"
+                    f"❌ <b>Yetmadi (jami):</b> {bad} ta\n"
+                    f"   ├ 🚫 Botni bloklagan: {blocked} ta\n"
+                    f"   ├ 👤 O'chirilgan/topilmadi: {deactivated} ta\n"
+                    f"   └ ⚠️ Boshqa xato: {other} ta"
+                    f"</blockquote>"
+                )
             except Exception:
                 pass
 

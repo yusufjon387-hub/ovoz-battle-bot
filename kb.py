@@ -116,12 +116,12 @@ def main_menu(admin=False):
         rows.append([rb(BTN_APP, SUCCESS, web_app=config.WEBAPP_URL)])
     rows.extend([
         [rb(BTN_TOPUP, DANGER), rb(BTN_GIFT, SUCCESS)],
-        [rb(BTN_AUCTION, PRIMARY), rb(BTN_NFT_BATTLE, SUCCESS)],
-        [rb(BTN_CONTEST, SUCCESS), rb(BTN_BTIME, PRIMARY)],
         [rb(BTN_CAB, PRIMARY), rb(BTN_BAL, SUCCESS)],
+        [rb(BTN_CONTEST, SUCCESS), rb(BTN_NFT_BATTLE, PRIMARY)],
+        [rb(BTN_AUCTION, PRIMARY), rb(BTN_BTIME, PRIMARY)],
         [rb(BTN_RATE, SUCCESS), rb(BTN_TOP, PRIMARY)],
-        [rb(BTN_PAY, PRIMARY), rb(BTN_ABOUT, PRIMARY)],
-        [rb(BTN_RANDOM, PRIMARY)],
+        [rb(BTN_RANDOM, PRIMARY), rb(BTN_PAY, PRIMARY)],
+        [rb(BTN_ABOUT, PRIMARY)],
     ])
     if admin:
         rows.append([rb(BTN_ADMIN, DANGER)])

@@ -432,31 +432,59 @@ async def topup_custom_amt(m: Message, state: FSMContext):
 async def topup_proof(m: Message, state: FSMContext, bot: Bot):
     d = await state.get_data()
     amt = d["amount"]
-    photo_id = m.photo[-1].file_id if m.photo else ""
+    photo_id = ""
+    proof_kind = "💬 Matn"
+    if m.photo:
+        photo_id = m.photo[-1].file_id
+        proof_kind = "📸 Rasm (chek)"
+    elif m.document:
+        photo_id = "doc:" + m.document.file_id
+        proof_kind = f"📄 Fayl ({m.document.file_name or 'chek'})"
     note = (m.caption or m.text or "").strip()[:300]
     if not photo_id and not note:
-        return await m.answer("❗ Chek rasmi yoki to'lov izohini yuboring.", reply_markup=kb.cancel_kb())
+        return await m.answer(
+            "❗ To'lov <b>chek rasmi</b>, <b>PDF fayl</b> yoki to'lov izohini yuboring.",
+            reply_markup=kb.cancel_kb(),
+        )
 
     await state.clear()
+    now_ts = int(time.time())
     tid = await db.execute(
         "INSERT INTO topups(user_id,amount,proof_file_id,note,status,created_at) VALUES(?,?,?,?,?,?)",
-        (m.from_user.id, amt, photo_id, note, "pending", int(time.time())),
+        (m.from_user.id, amt, photo_id, note, "pending", now_ts),
     )
+    u_row = await db.get_user(m.from_user.id)
+    cur_som = int(u_row["som_balance"] if u_row else 0)
+    cur_stars = int(u_row["stars"] if u_row else 0)
+    after_som = cur_som + amt
+
     await m.answer(
-        f"✅ <b>Hisob to'ldirish so'rovi #{tid} yuborildi!</b>\n\n"
-        f"💵 Summa: <b>{gc.fmt_som(amt)} so'm</b>\n"
-        "⏳ Admin tekshirib tasdiqlagach, hisobingizga tushadi.",
+        f"<blockquote>✅ <b>To'lov chekingiz qabul qilindi! (#{tid})</b></blockquote>\n\n"
+        f"💵 <b>Summa:</b> {gc.fmt_som(amt)} so'm\n"
+        f"🧾 <b>Chek turi:</b> {h.esc(proof_kind)}\n"
+        f"💰 <b>Hozirgi balans:</b> {gc.fmt_som(cur_som)} so'm\n"
+        f"📈 <b>Tasdiqlangach:</b> {gc.fmt_som(after_som)} so'm\n"
+        f"🕐 <b>Vaqt:</b> {h.fmt_ts(now_ts)}\n\n"
+        "⏳ Admin tekshirib tasdiqlashi bilan hisobingizga tushadi va sizga xabar keladi.",
         reply_markup=await h.menu_for(m.from_user.id),
     )
 
     u = m.from_user
+    uname = f"@{u.username}" if u.username else "username yo'q"
     caption = (
-        f"📥 <b>Hisob to'ldirish so'rovi #{tid}</b>\n\n"
-        f"👤 {h.user_link(u.id, u.full_name)}"
-        f"{' (@' + u.username + ')' if u.username else ''}\n"
-        f"🆔 <code>{u.id}</code>\n"
-        f"💵 Summa: <b>{gc.fmt_som(amt)} so'm</b>"
-        + (f"\n💬 Izoh: <i>{h.esc(note)}</i>" if note else "")
+        f"📥 <b>Yangi to'lov cheki #{tid}</b>\n\n"
+        f"<blockquote>"
+        f"👤 <b>Foydalanuvchi:</b> {h.user_link(u.id, u.full_name)}\n"
+        f"🔗 <b>Username:</b> {h.esc(uname)}\n"
+        f"🆔 <b>ID:</b> <code>{u.id}</code>\n"
+        f"💵 <b>So'ralgan summa:</b> <b>+{gc.fmt_som(amt)} so'm</b>\n"
+        f"💰 <b>Joriy so'm balansi:</b> {gc.fmt_som(cur_som)} so'm\n"
+        f"📈 <b>Tasdiqlansa bo'ladi:</b> {gc.fmt_som(after_som)} so'm\n"
+        f"⭐ <b>Stars balansi:</b> {cur_stars} Stars\n"
+        f"🧾 <b>Chek turi:</b> {h.esc(proof_kind)}\n"
+        f"🕐 <b>Vaqt:</b> {h.fmt_ts(now_ts)}"
+        + (f"\n💬 <b>Izoh:</b> <i>{h.esc(note)}</i>" if note else "")
+        + f"</blockquote>"
     )
     mk = kb.markup([[
         kb.ib("✅ Tasdiqlash", cb=f"tu_ok:{tid}", style=kb.SUCCESS),
@@ -464,7 +492,9 @@ async def topup_proof(m: Message, state: FSMContext, bot: Bot):
     ]])
     for aid in await h.all_admins():
         try:
-            if photo_id:
+            if photo_id.startswith("doc:"):
+                await bot.send_document(aid, photo_id[4:], caption=caption, reply_markup=mk)
+            elif photo_id:
                 await bot.send_photo(aid, photo_id, caption=caption, reply_markup=mk)
             else:
                 await bot.send_message(aid, caption, reply_markup=mk)
