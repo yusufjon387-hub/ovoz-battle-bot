@@ -208,6 +208,7 @@ async def _build_bootstrap(bot: Bot, user_row, tg_user: dict) -> dict:
         my_gifts,
         my_shop,
         my_topups,
+        ref_summary,
     ) = await asyncio.gather(
         db.fetchall(
             "SELECT b.*, bc.title AS ch_title, bc.username AS ch_username "
@@ -241,6 +242,7 @@ async def _build_bootstrap(bot: Bot, user_row, tg_user: dict) -> dict:
         db.fetchall("SELECT * FROM gift_orders WHERE user_id=? ORDER BY id DESC LIMIT 10", (uid,)),
         db.fetchall("SELECT * FROM shop_orders WHERE user_id=? ORDER BY id DESC LIMIT 10", (uid,)),
         db.fetchall("SELECT * FROM topups WHERE user_id=? ORDER BY id DESC LIMIT 8", (uid,)),
+        h.get_referral_summary(uid),
     )
 
     # Batch sub-queries for battles, contests, nft_battles (eliminates N+1 lag!)
@@ -433,6 +435,7 @@ async def _build_bootstrap(bot: Bot, user_row, tg_user: dict) -> dict:
             st_ct,
             st_au,
             st_nb,
+            left_rows,
         ) = await asyncio.gather(
             db.fetchall("SELECT w.*, u.full_name, u.username FROM withdrawals w LEFT JOIN users u ON u.id=w.user_id WHERE w.status='pending' ORDER BY w.id LIMIT 15"),
             db.fetchall("SELECT * FROM channels ORDER BY id"),
@@ -454,6 +457,12 @@ async def _build_bootstrap(bot: Bot, user_row, tg_user: dict) -> dict:
             db.fetchone("SELECT COUNT(*) c FROM contests"),
             db.fetchone("SELECT COUNT(*) c FROM auctions"),
             db.fetchone("SELECT COUNT(*) c FROM nft_battles"),
+            db.fetchall(
+                "SELECT u.id, u.username, u.full_name, u.referred_by, u.left_channel, u.left_at, "
+                "r.username AS ref_username, r.full_name AS ref_name "
+                "FROM users u LEFT JOIN users r ON r.id=u.referred_by "
+                "WHERE u.credited=-1 ORDER BY u.left_at DESC, u.id DESC LIMIT 40"
+            ),
         )
         admin_data = {
             "stats": {
@@ -470,7 +479,21 @@ async def _build_bootstrap(bot: Bot, user_row, tg_user: dict) -> dict:
                 "contests": st_ct["c"],
                 "auctions": st_au["c"],
                 "nft_battles": st_nb["c"],
+                "left_count": len(left_rows),
             },
+            "left_users": [
+                {
+                    "id": lr["id"],
+                    "username": lr["username"] or "",
+                    "full_name": lr["full_name"] or str(lr["id"]),
+                    "referred_by": lr["referred_by"],
+                    "ref_username": lr["ref_username"] or "",
+                    "ref_name": lr["ref_name"] or "",
+                    "left_channel": lr["left_channel"] or "",
+                    "left_at": int(lr["left_at"] or 0),
+                }
+                for lr in left_rows
+            ],
             "withdrawals": [
                 {"id": w["id"], "user_id": w["user_id"], "full_name": w["full_name"] or str(w["user_id"]), "username": w["username"] or "", "amount": w["amount"], "created_at": w["created_at"]}
                 for w in pend_rows
@@ -513,6 +536,13 @@ async def _build_bootstrap(bot: Bot, user_row, tg_user: dict) -> dict:
             "share_url": share_url,
             "is_admin": is_adm,
             "missing_channels": [_channel_dict(c) for c in miss],
+        },
+        "referrals_detail": {
+            "total": ref_summary["total"],
+            "active_count": ref_summary["active_count"],
+            "left_count": ref_summary["left_count"],
+            "pending_count": ref_summary["pending_count"],
+            "items": ref_summary["all"],
         },
         "settings": {
             "ref_reward": ref_reward,

@@ -26,6 +26,7 @@
     showTopupForm: false,
     selectedGift: null,
     selectedShopKey: null,
+    refFilter: 'all',
     joinNftId: null,
     joinNftEmoji: '💎',
     data: null,
@@ -249,12 +250,26 @@
     `;
   }
 
+  function fmtTs(ts) {
+    if (!ts) return '';
+    const d = new Date((Number(ts) + 5 * 3600) * 1000);
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${pad(d.getUTCDate())}.${pad(d.getUTCMonth() + 1)}.${d.getUTCFullYear()} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
+  }
+
   function renderCabinet() {
     const { user, settings } = state.data;
+    const rd = state.data.referrals_detail || { total: 0, active_count: 0, left_count: 0, pending_count: 0, items: [] };
     const minW = settings.min_withdraw || 15;
     const pct = Math.min(100, Math.round((user.stars / minW) * 100));
     const canWithdraw = user.stars >= minW;
     const payUser = settings.pay_channel ? settings.pay_channel.replace(/^@/, '') : '';
+    const refItems = (rd.items || []).filter((r) => {
+      if (state.refFilter === 'active') return r.credited === 1;
+      if (state.refFilter === 'left') return r.credited === -1;
+      if (state.refFilter === 'pending') return r.credited === 0;
+      return true;
+    });
 
     return `
       <div class="card hero-card glass">
@@ -287,18 +302,18 @@
       <div class="stats-row">
         <div class="stat-box glass">
           <div>${pe('👥', 'pe-md')}</div>
-          <div class="stat-val">${user.referrals}</div>
-          <div class="stat-lbl">Takliflar</div>
+          <div class="stat-val">${rd.total}</div>
+          <div class="stat-lbl">Jami taklif</div>
         </div>
         <div class="stat-box glass">
-          <div>${pe('🔥', 'pe-md')}</div>
-          <div class="stat-val">${user.earned}</div>
-          <div class="stat-lbl">Jami topilgan</div>
+          <div>${pe('✅', 'pe-md')}</div>
+          <div class="stat-val" style="color:#6ee7b7">${rd.active_count}</div>
+          <div class="stat-lbl">Faol referal</div>
         </div>
         <div class="stat-box glass">
-          <div>${pe('⚡', 'pe-md')}</div>
-          <div class="stat-val">+${user.reward}</div>
-          <div class="stat-lbl">Har do'stga</div>
+          <div>${pe('🚫', 'pe-md')}</div>
+          <div class="stat-val" style="color:#fca5a5">${rd.left_count}</div>
+          <div class="stat-lbl">Chiqib ketgan</div>
         </div>
       </div>
 
@@ -313,6 +328,43 @@
           <button id="copy-ref-btn" class="btn btn-ghost btn-sm">${pe('📝')} Nusxalash</button>
           <button id="share-ref-btn" class="btn btn-success btn-sm">${pe('🚀')} Ulashish</button>
         </div>
+      </div>
+
+      <div class="card glass stack">
+        <div class="section-head" style="margin:0">
+          <h3 class="section-title">${pe('👥')} Taklif qilinganlar (batafsil)</h3>
+          <span class="badge badge-primary">${rd.total} ta</span>
+        </div>
+        <div class="segmented" style="margin:0">
+          <button class="seg-btn ${state.refFilter === 'all' ? 'active' : ''}" data-rfilter="all">Hammasi (${rd.total})</button>
+          <button class="seg-btn ${state.refFilter === 'active' ? 'active' : ''}" data-rfilter="active">✅ (${rd.active_count})</button>
+          <button class="seg-btn ${state.refFilter === 'left' ? 'active' : ''}" data-rfilter="left">🚪 (${rd.left_count})</button>
+          <button class="seg-btn ${state.refFilter === 'pending' ? 'active' : ''}" data-rfilter="pending">⏳ (${rd.pending_count})</button>
+        </div>
+        ${refItems.length ? `<div class="rank-list">${refItems.map((r) => {
+          const uname = r.username ? `@${esc(r.username)}` : "username yo'q";
+          let badge = '<span class="badge">⏳ Obuna emas</span>';
+          let extra = '';
+          if (r.credited === 1) {
+            badge = '<span class="badge badge-success">✅ Faol</span>';
+          } else if (r.credited === -1) {
+            badge = '<span class="badge badge-danger">🚪 Chiqib ketgan</span>';
+            const parts = [];
+            if (r.left_channel) parts.push(`Kanal: ${esc(r.left_channel)}`);
+            if (r.left_at) parts.push(fmtTs(r.left_at));
+            if (parts.length) extra = `<div class="rank-sub" style="color:#fca5a5">${parts.join(' • ')}</div>`;
+          }
+          return `
+            <div class="rank-row" ${r.username ? `data-open-url="https://t.me/${esc(r.username)}" style="cursor:pointer"` : ''}>
+              <div style="min-width:0">
+                <div class="rank-name">${esc(r.full_name)}</div>
+                <div class="rank-sub">${uname} • ID: <code>${r.id}</code></div>
+                ${extra}
+              </div>
+              ${badge}
+            </div>
+          `;
+        }).join('')}</div>` : `<div class="empty-box" style="padding:14px">Bu ro'yxat hozircha bo'sh.</div>`}
       </div>
 
       <div class="card glass">
@@ -890,6 +942,20 @@
       </div>
 
       <div class="card glass stack">
+        <div class="section-head" style="margin:0"><h3 class="section-title">${pe('🚫')} Majburiy kanaldan chiqib ketganlar</h3><span class="badge badge-danger">${(adm.left_users || []).length} ta</span></div>
+        ${(adm.left_users || []).length ? `<div class="rank-list">${adm.left_users.map((u) => `
+          <div class="rank-row" ${u.username ? `data-open-url="https://t.me/${esc(u.username)}" style="cursor:pointer"` : ''}>
+            <div style="min-width:0">
+              <div class="rank-name">${esc(u.full_name)} ${u.username ? `(@${esc(u.username)})` : ''}</div>
+              <div class="rank-sub">ID: ${u.id} • Taklifchi: ${u.ref_username ? `@${esc(u.ref_username)}` : (u.referred_by || "yo'q")}</div>
+              <div class="rank-sub" style="color:#fca5a5">${u.left_channel ? `Kanal: ${esc(u.left_channel)}` : ''}${u.left_at ? ` • ${fmtTs(u.left_at)}` : ''}</div>
+            </div>
+            <span class="badge badge-danger">🚪</span>
+          </div>
+        `).join('')}</div>` : `<div class="empty-box" style="padding:14px">Chiqib ketganlar yo'q.</div>`}
+      </div>
+
+      <div class="card glass stack">
         <div class="section-head" style="margin:0"><h3 class="section-title">${pe('📡')} Majburiy kanallar</h3></div>
         ${(adm.channels || []).length ? `<div class="rank-list">${adm.channels.map((c) => `
           <div class="rank-row">
@@ -992,6 +1058,7 @@
     });
 
     root.querySelectorAll('[data-stab]').forEach((b) => b.addEventListener('click', () => { haptic('light'); state.shopTab = b.getAttribute('data-stab'); renderView(); }));
+    root.querySelectorAll('[data-rfilter]').forEach((b) => b.addEventListener('click', () => { haptic('light'); state.refFilter = b.getAttribute('data-rfilter'); renderView(); }));
     root.querySelectorAll('[data-atab]').forEach((b) => b.addEventListener('click', () => { haptic('light'); state.arenaTab = b.getAttribute('data-atab'); renderView(); }));
     root.querySelectorAll('[data-csub]').forEach((b) => b.addEventListener('click', () => { haptic('light'); state.contestSub = b.getAttribute('data-csub'); renderView(); }));
     root.querySelectorAll('[data-bfilter]').forEach((b) => b.addEventListener('click', () => { state.battleFilter = b.getAttribute('data-bfilter'); renderView(); }));

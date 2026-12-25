@@ -175,7 +175,7 @@ async def credit_referral(bot, uid):
     u = await db.get_user(uid)
     if not u or u["credited"] == 1 or not u["referred_by"]:
         return
-    if not await db.exec_rc("UPDATE users SET credited=1 WHERE id=? AND credited IN (0, -1)", (uid,)):
+    if not await db.exec_rc("UPDATE users SET credited=1, left_channel='', left_at=0 WHERE id=? AND credited IN (0, -1)", (uid,)):
         return
     r = await db.get_user(u["referred_by"])
     if not r:
@@ -185,11 +185,12 @@ async def credit_referral(bot, uid):
                      (reward, reward, r["id"]))
     await db.execute("INSERT INTO referral_log(referrer,referred,reward,ts) VALUES(?,?,?,?)",
                      (r["id"], uid, reward, int(time.time())))
+    uname = f" (@{u['username']})" if u["username"] else ""
     try:
         await bot.send_message(
             r["id"],
             f"{pe('🎉')} <b>Yangi do'st qo'shildi!</b>\n\n"
-            f"{pe('👤')} {user_link(uid, u['full_name'])} sizning havolangiz orqali botga kirdi.\n"
+            f"{pe('👤')} {user_link(uid, u['full_name'])}{uname} sizning havolangiz orqali botga kirdi.\n"
             f"{pe('⭐')} Hisobingizga <b>+{reward} Stars</b> qo'shildi.")
     except Exception:
         pass
@@ -197,7 +198,11 @@ async def credit_referral(bot, uid):
 
 async def clawback_referral(bot, uid: int, channel_title: str = "") -> bool:
     """Deduct previously credited referral reward when referred user leaves a mandatory channel/group."""
-    if not await db.exec_rc("UPDATE users SET credited=-1 WHERE id=? AND credited=1", (uid,)):
+    now = int(time.time())
+    if not await db.exec_rc(
+        "UPDATE users SET credited=-1, left_channel=?, left_at=? WHERE id=? AND credited=1",
+        (channel_title or "", now, uid),
+    ):
         return False
     u = await db.get_user(uid)
     rlog = await db.fetchone(
@@ -219,16 +224,55 @@ async def clawback_referral(bot, uid: int, channel_title: str = "") -> bool:
         (reward, reward, reward, reward, referrer_id),
     )
     ch_txt = f" (<b>{esc(channel_title)}</b>)" if channel_title else ""
+    uname = f" (@{u['username']})" if u and u["username"] else ""
     try:
         await bot.send_message(
             referrer_id,
             f"{pe('🚫')} <b>Referal majburiy kanaldan chiqib ketdi!</b>\n\n"
-            f"{pe('👤')} {user_link(uid, u['full_name'] if u else str(uid))} majburiy kanal/guruhdan{ch_txt} chiqib ketgani uchun "
+            f"{pe('👤')} {user_link(uid, u['full_name'] if u else str(uid))}{uname} majburiy kanal/guruhdan{ch_txt} chiqib ketgani uchun "
             f"hisobingizdan <b>-{reward} Stars</b> yechildi.",
         )
     except Exception:
         pass
     return True
+
+
+async def get_referral_summary(uid: int) -> dict:
+    """Return full referral breakdown for a user: totals, invited list with @username, and left-channel details."""
+    rows = await db.fetchall(
+        "SELECT id, username, full_name, credited, left_channel, left_at, created_at "
+        "FROM users WHERE referred_by=? ORDER BY created_at DESC LIMIT 100",
+        (uid,),
+    )
+    active, left, pending = [], [], []
+    all_list = []
+    for r in rows:
+        item = {
+            "id": r["id"],
+            "username": r["username"] or "",
+            "full_name": r["full_name"] or str(r["id"]),
+            "credited": int(r["credited"] or 0),
+            "left_channel": r["left_channel"] or "",
+            "left_at": int(r["left_at"] or 0),
+            "created_at": int(r["created_at"] or 0),
+        }
+        all_list.append(item)
+        if item["credited"] == 1:
+            active.append(item)
+        elif item["credited"] == -1:
+            left.append(item)
+        else:
+            pending.append(item)
+    return {
+        "total": len(all_list),
+        "active_count": len(active),
+        "left_count": len(left),
+        "pending_count": len(pending),
+        "all": all_list,
+        "active": active,
+        "left": left,
+        "pending": pending,
+    }
 
 
 async def referral_watcher(bot):

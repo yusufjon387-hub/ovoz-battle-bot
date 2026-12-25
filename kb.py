@@ -105,6 +105,7 @@ A_BTIME = "⏳ Batllar vaqti"
 A_SET = "⚙️ Sozlamalar"
 A_BOOST = "⚡ Boost berish"
 A_WD = "💸 So'rovlar"
+A_LEFT = "🚪 Chiqib ketganlar"
 A_BAN = "🚫 Ban / Unban"
 A_HOME = "🏠 Asosiy menyu"
 
@@ -136,7 +137,8 @@ def admin_menu():
         [rb(A_WD, PRIMARY), rb(A_BOOST, PRIMARY)],
         [rb(A_CH, PRIMARY), rb(A_ADM, PRIMARY)],
         [rb(A_PAY, SUCCESS), rb(A_SET, SUCCESS)],
-        [rb(A_BAN, DANGER), rb(A_HOME, DANGER)],
+        [rb(A_LEFT, DANGER), rb(A_BAN, DANGER)],
+        [rb(A_HOME, DANGER)],
     ])
 
 

@@ -446,48 +446,6 @@ async def wd_decide(cb: CallbackQuery, bot: Bot):
     await cb.answer(label)
 
 
-@router.callback_query(F.data.startswith("shop_ok:") | F.data.startswith("shop_no:"))
-async def shop_decide(cb: CallbackQuery, bot: Bot):
-    act, oid_s = cb.data.split(":")
-    oid = int(oid_s)
-    s = await db.fetchone("SELECT * FROM shop_orders WHERE id=?", (oid,))
-    if not s or s["status"] != "pending":
-        return await cb.answer("Bu buyurtma allaqachon ko'rib chiqilgan.", show_alert=True)
-    u = await db.get_user(s["user_id"])
-    if act == "shop_ok":
-        await db.execute("UPDATE shop_orders SET status='delivered' WHERE id=?", (oid,))
-        label = "✅ Bajarildi"
-        msg = (
-            f"✅ <b>Buyurtmangiz bajarildi! (#{oid})</b>\n\n"
-            f"📦 <b>{h.esc(s['title'])}</b>\n"
-            + (f"🎁 Bonus: {h.esc(s['bonus_text'])}\n" if s["bonus_text"] else "")
-            + f"🎯 Qabul qiluvchi: <code>{h.esc(s['target'])}</code>"
-        )
-        pay_ch = (await db.get_setting("pay_channel") or "").strip()
-        if pay_ch:
-            try:
-                await bot.send_message(
-                    pay_ch,
-                    f"✅ <b>Buyurtma bajarildi! (#{oid})</b>\n\n"
-                    f"📦 <b>{h.esc(s['title'])}</b> ({gc.fmt_som(s['price_som'])} so'm)\n"
-                    f"👤 Xaridor: {h.esc(u['full_name'] if u else '')}\n"
-                    f"🎯 Qabul qiluvchi: <code>{h.esc(s['target'])}</code>",
-                )
-            except Exception:
-                pass
-    else:
-        await db.execute("UPDATE shop_orders SET status='cancelled' WHERE id=?", (oid,))
-        await db.execute("UPDATE users SET som_balance=som_balance+? WHERE id=?", (s["price_som"], s["user_id"]))
-        label = "❌ Bekor qilindi"
-        msg = f"❌ <b>Buyurtmangiz (#{oid}) bekor qilindi.</b>\n\n💵 {gc.fmt_som(s['price_som'])} so'm hisobingizga qaytarildi."
-    try:
-        await bot.send_message(s["user_id"], msg)
-    except Exception:
-        pass
-    await h.safe_edit(cb.message, cb.message.html_text + f"\n\n<b>{label}</b>")
-    await cb.answer(label)
-
-
 # ---------- hisob to'ldirish so'rovlari ----------
 @router.message(F.text.in_(kb.both(kb.A_TOPUPS)))
 async def topup_list(m: Message, state: FSMContext):
@@ -545,48 +503,6 @@ async def topup_decide(cb: CallbackQuery, bot: Bot):
             pass
     else:
         await h.safe_edit(cb.message, cb.message.html_text + f"\n\n<b>{label}</b>")
-    await cb.answer(label)
-
-
-@router.callback_query(F.data.startswith("shop_ok:") | F.data.startswith("shop_no:"))
-async def shop_decide(cb: CallbackQuery, bot: Bot):
-    act, oid_s = cb.data.split(":")
-    oid = int(oid_s)
-    s = await db.fetchone("SELECT * FROM shop_orders WHERE id=?", (oid,))
-    if not s or s["status"] != "pending":
-        return await cb.answer("Bu buyurtma allaqachon ko'rib chiqilgan.", show_alert=True)
-    u = await db.get_user(s["user_id"])
-    if act == "shop_ok":
-        await db.execute("UPDATE shop_orders SET status='delivered' WHERE id=?", (oid,))
-        label = "✅ Bajarildi"
-        msg = (
-            f"✅ <b>Buyurtmangiz bajarildi! (#{oid})</b>\n\n"
-            f"📦 <b>{h.esc(s['title'])}</b>\n"
-            + (f"🎁 Bonus: {h.esc(s['bonus_text'])}\n" if s["bonus_text"] else "")
-            + f"🎯 Qabul qiluvchi: <code>{h.esc(s['target'])}</code>"
-        )
-        pay_ch = (await db.get_setting("pay_channel") or "").strip()
-        if pay_ch:
-            try:
-                await bot.send_message(
-                    pay_ch,
-                    f"✅ <b>Buyurtma bajarildi! (#{oid})</b>\n\n"
-                    f"📦 <b>{h.esc(s['title'])}</b> ({gc.fmt_som(s['price_som'])} so'm)\n"
-                    f"👤 Xaridor: {h.esc(u['full_name'] if u else '')}\n"
-                    f"🎯 Qabul qiluvchi: <code>{h.esc(s['target'])}</code>",
-                )
-            except Exception:
-                pass
-    else:
-        await db.execute("UPDATE shop_orders SET status='cancelled' WHERE id=?", (oid,))
-        await db.execute("UPDATE users SET som_balance=som_balance+? WHERE id=?", (s["price_som"], s["user_id"]))
-        label = "❌ Bekor qilindi"
-        msg = f"❌ <b>Buyurtmangiz (#{oid}) bekor qilindi.</b>\n\n💵 {gc.fmt_som(s['price_som'])} so'm hisobingizga qaytarildi."
-    try:
-        await bot.send_message(s["user_id"], msg)
-    except Exception:
-        pass
-    await h.safe_edit(cb.message, cb.message.html_text + f"\n\n<b>{label}</b>")
     await cb.answer(label)
 
 
@@ -702,3 +618,28 @@ async def shop_decide(cb: CallbackQuery, bot: Bot):
         pass
     await h.safe_edit(cb.message, cb.message.html_text + f"\n\n<b>{label}</b>")
     await cb.answer(label)
+
+
+# ---------- majburiy kanaldan chiqib ketganlar ----------
+@router.message(F.text.in_(kb.both(kb.A_LEFT)))
+async def left_users_list(m: Message, state: FSMContext):
+    await state.clear()
+    rows = await db.fetchall(
+        "SELECT u.id, u.username, u.full_name, u.referred_by, u.left_channel, u.left_at, "
+        "r.username AS ref_username, r.full_name AS ref_name "
+        "FROM users u LEFT JOIN users r ON r.id=u.referred_by "
+        "WHERE u.credited=-1 ORDER BY u.left_at DESC, u.id DESC LIMIT 30"
+    )
+    if not rows:
+        return await m.answer("✅ Majburiy kanaldan chiqib ketgan referallar yo'q.")
+    lines = ["🚪 <b>Majburiy kanaldan chiqib ketganlar (oxirgi 30 ta)</b>\n"]
+    for i, r in enumerate(rows, 1):
+        un = f"@{r['username']}" if r["username"] else "username yo'q"
+        ref_un = f"@{r['ref_username']}" if r["ref_username"] else (str(r["referred_by"]) if r["referred_by"] else "yo'q")
+        ch = f" • {h.esc(r['left_channel'])}" if r["left_channel"] else ""
+        tm = f" • {h.fmt_ts(r['left_at'])}" if r["left_at"] else ""
+        lines.append(
+            f"{i}. {h.user_link(r['id'], r['full_name'] or str(r['id']))} — <b>{h.esc(un)}</b> (<code>{r['id']}</code>)\n"
+            f"   └ Taklifchi: {h.esc(ref_un)}{ch}{tm}"
+        )
+    await m.answer("\n".join(lines))

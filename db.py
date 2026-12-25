@@ -14,6 +14,7 @@ SQLITE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS users(
  id INTEGER PRIMARY KEY, username TEXT, full_name TEXT,
  referred_by INTEGER, credited INTEGER DEFAULT 0,
+ left_channel TEXT DEFAULT '', left_at INTEGER DEFAULT 0,
  stars INTEGER DEFAULT 0, earned INTEGER DEFAULT 0, referrals INTEGER DEFAULT 0,
  som_balance INTEGER DEFAULT 0,
  boost_value INTEGER DEFAULT 0, boost_until INTEGER DEFAULT 0,
@@ -52,6 +53,7 @@ PG_SCHEMA = """
 CREATE TABLE IF NOT EXISTS users(
  id BIGINT PRIMARY KEY, username TEXT, full_name TEXT,
  referred_by BIGINT, credited INTEGER DEFAULT 0,
+ left_channel TEXT DEFAULT '', left_at BIGINT DEFAULT 0,
  stars INTEGER DEFAULT 0, earned INTEGER DEFAULT 0, referrals INTEGER DEFAULT 0,
  som_balance INTEGER DEFAULT 0,
  boost_value INTEGER DEFAULT 0, boost_until BIGINT DEFAULT 0,
@@ -205,6 +207,8 @@ async def init():
         async with _pool.acquire() as conn:
             await conn.execute(PG_SCHEMA)
             await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS som_balance INTEGER DEFAULT 0")
+            await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS left_channel TEXT DEFAULT ''")
+            await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS left_at BIGINT DEFAULT 0")
             await conn.execute("CREATE INDEX IF NOT EXISTS idx_topups_status ON topups(status)")
             await conn.execute("CREATE INDEX IF NOT EXISTS idx_gifts_status ON gift_orders(status, user_id)")
             await conn.execute("CREATE INDEX IF NOT EXISTS idx_shop_status ON shop_orders(status, user_id)")
@@ -223,6 +227,8 @@ async def init():
     await _db.executescript(SQLITE_SCHEMA)
     for q in (
         "ALTER TABLE users ADD COLUMN som_balance INTEGER DEFAULT 0",
+        "ALTER TABLE users ADD COLUMN left_channel TEXT DEFAULT ''",
+        "ALTER TABLE users ADD COLUMN left_at INTEGER DEFAULT 0",
         "ALTER TABLE contests ADD COLUMN max_part INTEGER DEFAULT 0",
         "ALTER TABLE contests ADD COLUMN req TEXT DEFAULT '[]'",
         "ALTER TABLE battles ADD COLUMN title TEXT",

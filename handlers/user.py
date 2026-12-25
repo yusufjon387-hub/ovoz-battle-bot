@@ -117,12 +117,10 @@ async def check_sub(cb: CallbackQuery, bot: Bot):
 
 
 # ---------- Shaxsiy kabinet ----------
-@router.message(F.text.in_(kb.both(kb.BTN_CAB)))
-async def cabinet(m: Message, state: FSMContext, bot: Bot):
-    await state.clear()
-    u = await db.get_user(m.from_user.id)
+async def _build_cabinet(uid: int, bot: Bot):
+    u = await db.get_user(uid)
     me = await h.bot_username(bot)
-    link = f"https://t.me/{me}?start=ref_{m.from_user.id}"
+    link = f"https://t.me/{me}?start=ref_{uid}"
     base = await h.base_reward()
     if h.boost_active(u):
         days = max(1, int((u["boost_until"] - time.time()) // 86400) + 1)
@@ -131,17 +129,92 @@ async def cabinet(m: Message, state: FSMContext, bot: Bot):
     else:
         boost = f"Mavjud emas (Oddiy: {base} Stars)"
         reward = base
+    rs = await h.get_referral_summary(uid)
+    uname_line = f" (@{u['username']})" if u["username"] else ""
     text = (
-        "👤 <b>Shaxsiy kabinet</b>\n\n"
-        f"🆔 <b>Sizning ID:</b> <code>{m.from_user.id}</code>\n\n"
-        f"🔗 <b>Taklif havolangiz:</b> {link}\n\n"
-        f"⚡ <b>Faol Boost:</b> {boost}\n\n"
-        f"Havolani do'stlaringizga ulashing — har bir havola orqali botga qo'shilgan yangi foydalanuvchi uchun "
-        f"hisobingizga ⭐ <b>{reward} Stars</b> qo'shiladi.\n\n"
-        "⭐ Stars — Telegram ichki valyutasi. Yig'ilgan Starslarni «Balans» bo'limida yechib olishingiz mumkin."
+        f"{h.pe('👤')} <b>Shaxsiy kabinet</b>\n\n"
+        f"<blockquote>"
+        f"👤 <b>Profil:</b> {h.esc(u['full_name'])}{h.esc(uname_line)}\n"
+        f"🆔 <b>Sizning ID:</b> <code>{uid}</code>\n"
+        f"💵 <b>So'm hisobingiz:</b> {gc.fmt_som(u['som_balance'])} so'm\n"
+        f"⭐ <b>Stars balansingiz:</b> {u['stars']} Stars (jami: {u['earned']})\n"
+        f"⚡ <b>Faol Boost:</b> {boost}"
+        f"</blockquote>\n\n"
+        f"<blockquote>"
+        f"📊 <b>Referal statistikasi:</b>\n"
+        f"• 👥 Jami taklif qilganlar: <b>{rs['total']} ta</b>\n"
+        f"• ✅ Faol (kanalda qolgan): <b>{rs['active_count']} ta</b>\n"
+        f"• 🚪 Chiqib ketgan: <b>{rs['left_count']} ta</b>\n"
+        f"• ⏳ Kutilmoqda (obuna emas): <b>{rs['pending_count']} ta</b>"
+        f"</blockquote>\n\n"
+        f"🔗 <b>Taklif havolangiz:</b>\n<code>{link}</code>\n\n"
+        f"Har bir faol do'st uchun ⭐ <b>{reward} Stars</b>. Do'st majburiy kanaldan chiqib ketsa Stars qaytariladi."
     )
     share = f"https://t.me/share/url?url={quote(link)}&text={quote('⭐ Telegram Stars ishlash uchun botga qo`shiling!')}"
-    await m.answer(text, reply_markup=kb.markup([[kb.ib("🚀 Do'stlarga ulashish", url=share, style=kb.SUCCESS)]]))
+    mk = kb.markup([
+        [kb.ib("🚀 Do'stlarga ulashish", url=share, style=kb.SUCCESS)],
+        [kb.ib(f"👥 Taklif qilganlar ({rs['total']})", cb="my_refs:all", style=kb.PRIMARY),
+         kb.ib(f"🚪 Chiqib ketgan ({rs['left_count']})", cb="my_refs:left", style=kb.DANGER)],
+    ])
+    return text, mk
+
+
+@router.message(F.text.in_(kb.both(kb.BTN_CAB)))
+async def cabinet(m: Message, state: FSMContext, bot: Bot):
+    await state.clear()
+    text, mk = await _build_cabinet(m.from_user.id, bot)
+    await m.answer(text, reply_markup=mk)
+
+
+@router.callback_query(F.data == "cab_back")
+async def cabinet_back(cb: CallbackQuery, bot: Bot):
+    text, mk = await _build_cabinet(cb.from_user.id, bot)
+    await h.safe_edit(cb.message, text, mk)
+    await cb.answer()
+
+
+@router.callback_query(F.data.startswith("my_refs:"))
+async def my_referrals_cb(cb: CallbackQuery):
+    mode = cb.data.split(":", 1)[1]
+    rs = await h.get_referral_summary(cb.from_user.id)
+    if mode == "left":
+        items = rs["left"]
+        title = f"🚪 <b>Majburiy kanaldan chiqib ketgan referallaringiz ({len(items)})</b>"
+    elif mode == "active":
+        items = rs["active"]
+        title = f"✅ <b>Faol referallaringiz ({len(items)})</b>"
+    else:
+        mode = "all"
+        items = rs["all"]
+        title = f"👥 <b>Siz taklif qilganlar ro'yxati ({len(items)})</b>"
+
+    if not items:
+        body = "<i>Bu ro'yxat hozircha bo'sh.</i>"
+    else:
+        lines = []
+        for i, r in enumerate(items[:30], 1):
+            un = f"@{r['username']}" if r["username"] else "username yo'q"
+            if r["credited"] == 1:
+                st = "✅ Faol"
+            elif r["credited"] == -1:
+                ch = f" ({h.esc(r['left_channel'])})" if r["left_channel"] else ""
+                tm = f" • {h.fmt_ts(r['left_at'])}" if r["left_at"] else ""
+                st = f"🚪 Chiqib ketgan{ch}{tm}"
+            else:
+                st = "⏳ Obuna emas"
+            lines.append(f"{i}. {h.user_link(r['id'], r['full_name'])} — <b>{h.esc(un)}</b> (<code>{r['id']}</code>)\n   └ {st}")
+        body = "\n".join(lines)
+        if len(items) > 30:
+            body += f"\n\n<i>...va yana {len(items) - 30} ta (batafsil ro'yxat Web Ilovada).</i>"
+
+    mk = kb.markup([
+        [kb.ib(f"👥 Hammasi ({rs['total']})", cb="my_refs:all", style=kb.PRIMARY if mode == "all" else None),
+         kb.ib(f"✅ Faol ({rs['active_count']})", cb="my_refs:active", style=kb.SUCCESS if mode == "active" else None)],
+        [kb.ib(f"🚪 Chiqib ketgan ({rs['left_count']})", cb="my_refs:left", style=kb.DANGER if mode == "left" else None),
+         kb.ib("⬅️ Kabinet", cb="cab_back")],
+    ])
+    await h.safe_edit(cb.message, f"{title}\n\n{body}", mk)
+    await cb.answer()
 
 
 # ---------- Balans ----------
