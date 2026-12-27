@@ -670,3 +670,33 @@ async def left_users_list(m: Message, state: FSMContext):
             f"   └ Taklifchi: {h.esc(ref_un)}{ch}{tm}"
         )
     await m.answer("\n".join(lines))
+
+
+@router.message(Command("sync_neon"))
+async def sync_neon_cmd(m: Message, bot: Bot):
+    import neon_recovery
+    wait = await m.answer("⏳ Eski Neon bazaga ulanish va xavfsiz tiklash tekshirilmoqda...")
+    force = "force" in (m.text or "").lower()
+    res = await neon_recovery.migrate_from_neon(bot=None, force=force)
+    if res.get("ok"):
+        if res.get("status") == "already_migrated":
+            await h.safe_edit(
+                wait,
+                f"✅ {h.esc(res['message'])}\n\nQayta sinxronlash uchun: <code>/sync_neon force</code>",
+            )
+        else:
+            await h.safe_edit(
+                wait,
+                "✅ <b>Eski Neon bazasi muvaffaqiyatli tiklandi!</b>\n\n"
+                f"📦 Natija: <code>{h.esc(res.get('summary', ''))}</code>\n\n"
+                "🛡 Hech qanday ma'lumot o'chirilmadi.",
+            )
+    else:
+        await h.safe_edit(
+            wait,
+            "⚠️ <b>Eski Neon bazaga hozircha ulanib bo'lmadi.</b>\n\n"
+            f"Sabab: <code>{h.esc(res.get('error_type', res.get('status', 'error')))}</code>\n"
+            f"Tafsilot: <code>{h.esc(res.get('message', ''))}</code>\n\n"
+            "💡 Neon'dagi ma'lumotlaringiz o'chmagan — faqat bepul kvota blokida turibdi. "
+            "Bot har 3 soatda o'zi avtomatik tekshirib, ochilishi bilan tiklab sizga xabar beradi.",
+        )

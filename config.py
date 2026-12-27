@@ -7,6 +7,7 @@ BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 ADMIN_IDS = [int(x) for x in os.getenv("ADMIN_IDS", "").replace(" ", "").split(",") if x.strip().isdigit()]
 DB_PATH = os.getenv("DB_PATH", "bot.db").strip() or "bot.db"
 DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
+NEON_BACKUP_URL = os.getenv("NEON_BACKUP_URL", "").strip()
 
 _port_raw = os.getenv("PORT", "").strip()
 if _port_raw.isdigit():

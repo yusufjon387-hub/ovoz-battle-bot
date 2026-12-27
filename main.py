@@ -17,6 +17,7 @@ from aiogram.webhook.aiohttp_server import SimpleRequestHandler
 import config
 import db
 import helpers as h
+import neon_recovery
 import webapp
 from middleware import GuardMiddleware
 from handlers import user, tools, contests, admin, shop, auction_nft
@@ -163,6 +164,7 @@ async def main():
         tasks.append(asyncio.create_task(auction_nft.extra_refresher(bot)))
         tasks.append(asyncio.create_task(h.referral_watcher(bot)))
         tasks.append(asyncio.create_task(keep_alive()))
+        tasks.append(asyncio.create_task(neon_recovery.auto_recover_loop(bot)))
 
         me = None
         for attempt in range(3):
