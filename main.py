@@ -80,23 +80,20 @@ async def keep_alive():
         await asyncio.sleep(10)
         while True:
             try:
-                db_ok = await db.ping()
                 if config.KEEP_ALIVE_URL:
                     url = f"{config.KEEP_ALIVE_URL}/ping?msg=men_ishlayapman"
                     async with session.get(url) as resp:
                         body = await resp.text()
                         logging.info(
-                            "Men ishlayapman -> keep-alive so'rov yuborildi (%s): HTTP %s (%s) | DB=%s",
+                            "Men ishlayapman -> keep-alive so'rov yuborildi (%s): HTTP %s (%s)",
                             url,
                             resp.status,
                             body.strip()[:40],
-                            "OK" if db_ok else "ERR",
                         )
                 else:
                     logging.info(
-                        "Men ishlayapman (uptime: %ss, DB=%s)",
+                        "Men ishlayapman (uptime: %ss)",
                         int(time.time() - STARTED_AT),
-                        "OK" if db_ok else "ERR",
                     )
             except asyncio.CancelledError:
                 raise

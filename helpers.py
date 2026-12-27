@@ -313,7 +313,7 @@ async def referral_watcher(bot):
             raise
         except Exception:
             logging.exception("referral_watcher error")
-        await asyncio.sleep(180)
+        await asyncio.sleep(900)
 
 
 async def menu_for(uid):
